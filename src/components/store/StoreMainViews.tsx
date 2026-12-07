@@ -713,7 +713,7 @@ interface FiltersDrawerProps {
   filters: ServerFilterState;
   onChange: (next: ServerFilterState) => void;
   onReset: () => void;
-  onApplyToCountries?: () => void;
+  onApplyToCountries?: (appliedFilters?: ServerFilterState) => void;
   onClose: () => void;
 }
 
@@ -741,7 +741,7 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
 
   const isPremiumSelected = filters.category === 'premium' || filters.premium === 'premium';
 
-  const applyDrawerRanges = () => {
+  const buildUpdatedFiltersWithRanges = (): ServerFilterState => {
     const parsePos = (s: string) => {
       const n = Math.floor(Number(s));
       return Number.isFinite(n) && n > 0 ? n : null;
@@ -754,13 +754,17 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
     let maxD = parsePos(drawerMaxDays);
     if (minD && maxD && minD > maxD) [minD, maxD] = [maxD, minD];
 
-    onChange({
+    return {
       ...filters,
       minPrice: minP,
       maxPrice: maxP,
       minPremiumDays: isPremiumSelected ? minD : null,
       maxPremiumDays: isPremiumSelected ? maxD : null,
-    });
+    };
+  };
+
+  const applyDrawerRanges = () => {
+    onChange(buildUpdatedFiltersWithRanges());
   };
 
   const spamOptions: { value: TgSpamFilter; label: string }[] = [
@@ -912,6 +916,12 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
               inputMode="numeric"
               value={drawerMinPrice}
               onChange={(e) => setDrawerMinPrice(e.target.value.replace(/[^0-9]/g, ''))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyDrawerRanges();
+                }
+              }}
               placeholder="Min ₹"
               className="w-28 min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
             />
@@ -921,6 +931,12 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
               inputMode="numeric"
               value={drawerMaxPrice}
               onChange={(e) => setDrawerMaxPrice(e.target.value.replace(/[^0-9]/g, ''))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyDrawerRanges();
+                }
+              }}
               placeholder="Max ₹"
               className="w-28 min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
             />
@@ -943,6 +959,12 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
                 inputMode="numeric"
                 value={drawerMinDays}
                 onChange={(e) => setDrawerMinDays(e.target.value.replace(/[^0-9]/g, ''))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    applyDrawerRanges();
+                  }
+                }}
                 placeholder="Min days"
                 className="w-28 min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
               />
@@ -952,6 +974,12 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
                 inputMode="numeric"
                 value={drawerMaxDays}
                 onChange={(e) => setDrawerMaxDays(e.target.value.replace(/[^0-9]/g, ''))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    applyDrawerRanges();
+                  }
+                }}
                 placeholder="Max days"
                 className="w-28 min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
               />
@@ -1019,7 +1047,11 @@ const ServerFiltersDrawer: React.FC<FiltersDrawerProps> = ({
         <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex justify-end">
           <button
             type="button"
-            onClick={onApplyToCountries}
+            onClick={() => {
+              const nextFilters = buildUpdatedFiltersWithRanges();
+              onChange(nextFilters);
+              onApplyToCountries(nextFilters);
+            }}
             className="min-h-[40px] px-4 py-2 rounded-xl btn-premium text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             Show Matching Accounts
@@ -1344,7 +1376,13 @@ export const CountriesView: React.FC = () => {
     accountsPageRef.current = nextResolvedPage;
     setAccountsPage(nextResolvedPage);
 
-    const canContinue = Boolean(res.hasNextPage && (fresh.length > 0 || emptyPageStreakRef.current < 2));
+    const hasStrictRange = Boolean(
+      serverFilters.minPrice ||
+        serverFilters.maxPrice ||
+        serverFilters.minPremiumDays ||
+        serverFilters.maxPremiumDays,
+    );
+    const canContinue = Boolean(res.hasNextPage && (fresh.length > 0 || emptyPageStreakRef.current < (hasStrictRange ? 6 : 2)));
     hasNextPageRef.current = canContinue;
     setHasNextPage(canContinue);
     nextCursorRef.current = {
@@ -1681,77 +1719,77 @@ export const CountriesView: React.FC = () => {
       return (
         <motion.div
           key={`tg-terms-${pendingTgCategory}`}
-          initial={{ opacity: 0, scale: 0.96, clipPath: 'circle(14% at 50% 42%)' }}
-          animate={{ opacity: 1, scale: 1, clipPath: 'circle(150% at 50% 42%)' }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          initial={{ opacity: 0, y: 12, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
           className="max-w-xl mx-auto space-y-5"
         >
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setPendingTgCategory(null)}
-              className="w-11 h-11 rounded-full bg-white/[0.06] border border-white/[0.14] hover:bg-white/[0.12] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              className="w-11 h-11 rounded-full bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.14] hover:bg-slate-50 dark:hover:bg-white/[0.12] flex items-center justify-center shrink-0 transition-colors cursor-pointer shadow-xs"
               aria-label="Back to categories"
             >
-              <ArrowLeft className="w-5 h-5 text-white" />
+              <ArrowLeft className="w-5 h-5 text-slate-800 dark:text-white" />
             </button>
             <div>
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-amber-300/90">
+              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-amber-700 dark:text-amber-300/90 font-semibold">
                 SERVER 1 · CHEAP ACCOUNTS
               </div>
-              <h1 className="font-display text-2xl font-bold text-white tracking-tight">
+              <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white tracking-tight">
                 Terms and Conditions
               </h1>
             </div>
           </div>
 
-          <div className="rounded-[28px] bg-black/75 backdrop-blur-2xl border border-white/[0.13] p-6 sm:p-7 space-y-5 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
-            <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/[0.1]">
+          <div className="rounded-[28px] bg-white/92 dark:bg-black/75 backdrop-blur-2xl border border-slate-200/90 dark:border-white/[0.13] p-6 sm:p-7 space-y-5 shadow-[0_20px_50px_rgba(15,23,42,0.08)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-white/[0.1]">
               <div>
-                <div className="text-xs font-mono tracking-[0.18em] uppercase text-white/85 font-semibold">
+                <div className="text-xs font-mono tracking-[0.18em] uppercase text-slate-900 dark:text-white/85 font-semibold">
                   SERVER 1 · CHEAP ACCOUNTS
                 </div>
-                <div className="text-[11px] uppercase tracking-[0.16em] text-zinc-400 mt-0.5">
+                <div className="text-[11px] uppercase tracking-[0.16em] text-slate-500 dark:text-zinc-400 mt-0.5">
                   TERMS AND CONDITIONS
                 </div>
               </div>
-              <div className="w-11 h-11 rounded-full bg-amber-500/[0.12] border border-amber-400/30 flex items-center justify-center shrink-0">
-                <ShieldAlert className="w-5 h-5 text-amber-300" />
+              <div className="w-11 h-11 rounded-full bg-amber-50 dark:bg-amber-500/[0.12] border border-amber-300 dark:border-amber-400/30 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-5 h-5 text-amber-700 dark:text-amber-300" />
               </div>
             </div>
 
-            <div className="space-y-4 text-sm leading-relaxed text-zinc-200">
-              <div className="rounded-[22px] bg-white/[0.03] border border-white/[0.08] p-4 space-y-1.5">
-                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-white">
+            <div className="space-y-4 text-sm leading-relaxed text-slate-700 dark:text-zinc-200">
+              <div className="rounded-[22px] bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] p-4 space-y-1.5">
+                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-slate-950 dark:text-white">
                   ORIGIN
                 </div>
-                <p className="text-xs sm:text-sm text-zinc-300">
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300">
                   Accounts in this section come from these origins:
                 </p>
-                <p className="text-xs sm:text-sm font-semibold text-white tracking-wide">
+                <p className="text-xs sm:text-sm font-semibold text-slate-950 dark:text-white tracking-wide">
                   Phishing · Stealer · Resale · Brute
                 </p>
               </div>
 
-              <div className="rounded-[22px] bg-white/[0.03] border border-white/[0.08] p-4 space-y-2">
-                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-amber-300">
+              <div className="rounded-[22px] bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] p-4 space-y-2">
+                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-amber-700 dark:text-amber-300">
                   RISK
                 </div>
-                <p className="text-xs sm:text-sm text-zinc-300">
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300">
                   These are high risk accounts. Please understand before you buy:
                 </p>
-                <ol className="space-y-1.5 text-xs sm:text-sm text-zinc-200 pl-0.5">
+                <ol className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-zinc-200 pl-0.5">
                   <li>1. The account can get logged out at any time.</li>
                   <li>2. The OTP / login code may not arrive on some accounts.</li>
                   <li>3. The account can get frozen, limited or banned.</li>
                 </ol>
               </div>
 
-              <div className="rounded-[22px] bg-rose-500/[0.08] border border-rose-500/25 p-4 space-y-1.5">
-                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-rose-300">
+              <div className="rounded-[22px] bg-rose-50 dark:bg-rose-500/[0.08] border border-rose-200 dark:border-rose-500/25 p-4 space-y-1.5">
+                <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-rose-700 dark:text-rose-300">
                   NO REFUND
                 </div>
-                <p className="text-xs sm:text-sm text-rose-100/90 leading-relaxed">
+                <p className="text-xs sm:text-sm text-rose-900/90 dark:text-rose-100/90 leading-relaxed">
                   No refund will be issued on Server 1 accounts under any circumstances. This applies whether the OTP
                   arrives or not, and whether the account logs out, freezes, gets limited or banned, or anything else
                   happens after purchase.
@@ -1759,8 +1797,8 @@ export const CountriesView: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-white/[0.1] space-y-4">
-              <p className="text-xs text-zinc-400 text-center leading-relaxed">
+            <div className="pt-4 border-t border-slate-200/80 dark:border-white/[0.1] space-y-4">
+              <p className="text-xs text-slate-500 dark:text-zinc-400 text-center leading-relaxed">
                 By tapping I Agree you confirm that you have read and accepted all of the above.
               </p>
 
@@ -1768,7 +1806,7 @@ export const CountriesView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setPendingTgCategory(null)}
-                  className="sm:w-36 min-h-[48px] px-5 py-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-sm font-semibold text-zinc-200 inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                  className="sm:w-36 min-h-[48px] px-5 py-3 rounded-full bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.14] text-sm font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   Back
@@ -1782,7 +1820,7 @@ export const CountriesView: React.FC = () => {
                     setAccountQuery('');
                     selectTgCategory(chosenCat);
                   }}
-                  className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-white text-black hover:bg-zinc-200 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-[0_10px_30px_rgba(255,255,255,0.16)] transition-all active:scale-[0.98] cursor-pointer"
+                  className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-slate-950 dark:bg-white text-white dark:text-black hover:bg-slate-800 dark:hover:bg-zinc-200 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-lg dark:shadow-[0_10px_30px_rgba(255,255,255,0.16)] transition-all active:scale-[0.98] cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
                   I Agree &amp; Continue
@@ -1863,10 +1901,12 @@ export const CountriesView: React.FC = () => {
           filters={serverFilters}
           onChange={setServerFilters}
           onReset={resetServerFilters}
-          onApplyToCountries={() => {
+          onApplyToCountries={(nextFilters) => {
+            const f = nextFilters || serverFilters;
+            const wantPremium = f.category === 'premium' || f.premium === 'premium';
             setSelectedCountry(null);
             setShowFilters(false);
-            setPendingTgCategory('all');
+            setPendingTgCategory(wantPremium ? 'premium' : 'all');
           }}
           onClose={() => setShowFilters(false)}
         />
@@ -1909,51 +1949,51 @@ export const CountriesView: React.FC = () => {
     return (
       <motion.div
         key="whatsapp-terms-gate"
-        initial={{ opacity: 0, scale: 0.96, clipPath: 'circle(14% at 50% 42%)' }}
-        animate={{ opacity: 1, scale: 1, clipPath: 'circle(150% at 50% 42%)' }}
-        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        initial={{ opacity: 0, y: 12, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
         className="max-w-xl mx-auto space-y-5"
       >
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => navigateStore('store')}
-            className="w-11 h-11 rounded-full bg-white/[0.06] border border-white/[0.14] hover:bg-white/[0.12] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            className="w-11 h-11 rounded-full bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.14] hover:bg-slate-50 dark:hover:bg-white/[0.12] flex items-center justify-center shrink-0 transition-colors cursor-pointer shadow-xs"
             aria-label="Back to store"
           >
-            <ArrowLeft className="w-5 h-5 text-white" />
+            <ArrowLeft className="w-5 h-5 text-slate-800 dark:text-white" />
           </button>
           <div>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-emerald-300/90">
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-300/90 font-semibold">
               WHATSAPP NUMBERS
             </div>
-            <h1 className="font-display text-2xl font-bold text-white tracking-tight">
+            <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white tracking-tight">
               Terms and Conditions
             </h1>
           </div>
         </div>
 
-        <div className="rounded-[28px] bg-black/75 backdrop-blur-2xl border border-white/[0.13] p-6 sm:p-7 space-y-5 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/[0.1]">
+        <div className="rounded-[28px] bg-white/92 dark:bg-black/75 backdrop-blur-2xl border border-slate-200/90 dark:border-white/[0.13] p-6 sm:p-7 space-y-5 shadow-[0_20px_50px_rgba(15,23,42,0.08)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-white/[0.1]">
             <div>
-              <div className="text-xs font-mono tracking-[0.18em] uppercase text-white/90 font-semibold">
+              <div className="text-xs font-mono tracking-[0.18em] uppercase text-slate-900 dark:text-white/90 font-semibold">
                 WHATSAPP NUMBERS
               </div>
-              <div className="text-[11px] uppercase tracking-[0.16em] text-zinc-400 mt-0.5">
+              <div className="text-[11px] uppercase tracking-[0.16em] text-slate-500 dark:text-zinc-400 mt-0.5">
                 TERMS AND CONDITIONS
               </div>
             </div>
-            <div className="w-11 h-11 rounded-full bg-emerald-500/[0.12] border border-emerald-400/30 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-emerald-300" />
+            <div className="w-11 h-11 rounded-full bg-emerald-50 dark:bg-emerald-500/[0.12] border border-emerald-300 dark:border-emerald-400/30 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
             </div>
           </div>
 
-          <div className="space-y-4 text-sm leading-relaxed text-zinc-200">
-            <div className="rounded-[22px] bg-emerald-500/[0.07] border border-emerald-500/20 p-4 space-y-2">
-              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-emerald-300">
+          <div className="space-y-4 text-sm leading-relaxed text-slate-700 dark:text-zinc-200">
+            <div className="rounded-[22px] bg-emerald-50 dark:bg-emerald-500/[0.07] border border-emerald-200 dark:border-emerald-500/20 p-4 space-y-2">
+              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-emerald-700 dark:text-emerald-300">
                 REFUNDS
               </div>
-              <ol className="space-y-1.5 text-xs sm:text-sm text-zinc-200 pl-0.5">
+              <ol className="space-y-1.5 text-xs sm:text-sm text-emerald-950/90 dark:text-zinc-200 pl-0.5">
                 <li>1. No code within the time = full refund to your wallet.</li>
                 <li>2. You cancel before any code arrives = full refund.</li>
                 <li>
@@ -1963,39 +2003,39 @@ export const CountriesView: React.FC = () => {
               </ol>
             </div>
 
-            <div className="rounded-[22px] bg-rose-500/[0.08] border border-rose-500/25 p-4 space-y-1.5">
-              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-rose-300">
+            <div className="rounded-[22px] bg-rose-50 dark:bg-rose-500/[0.08] border border-rose-200 dark:border-rose-500/25 p-4 space-y-1.5">
+              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-rose-700 dark:text-rose-300">
                 NOT OUR RESPONSIBILITY
               </div>
-              <p className="text-xs sm:text-sm text-rose-100/90 leading-relaxed">
+              <p className="text-xs sm:text-sm text-rose-900/90 dark:text-rose-100/90 leading-relaxed">
                 We are not responsible for anything that happens to your WhatsApp account after the code is delivered,
                 including but not limited to: logout, ban, temporary ban, restriction, spam flag, verification problems,
                 account loss or any data on it. WhatsApp may block or limit virtual numbers at any time.
               </p>
             </div>
 
-            <div className="rounded-[22px] bg-white/[0.03] border border-white/[0.08] p-4 space-y-1.5">
-              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-amber-300">
+            <div className="rounded-[22px] bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] p-4 space-y-1.5">
+              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-amber-700 dark:text-amber-300">
                 PREVIOUS OWNER
               </div>
-              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
                 The number may have been used before. An old WhatsApp account or old data may still be linked to it.
               </p>
             </div>
 
-            <div className="rounded-[22px] bg-white/[0.03] border border-white/[0.08] p-4 space-y-1.5">
-              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-white">
+            <div className="rounded-[22px] bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] p-4 space-y-1.5">
+              <div className="text-xs font-mono font-bold tracking-[0.16em] uppercase text-slate-950 dark:text-white">
                 FAIR USE
               </div>
-              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
                 Do not use these numbers for spam, fraud, scams or anything illegal. Accounts used this way may be
                 blocked from the bot without a refund.
               </p>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/[0.1] space-y-4">
-            <p className="text-xs text-zinc-400 text-center leading-relaxed">
+          <div className="pt-4 border-t border-slate-200/80 dark:border-white/[0.1] space-y-4">
+            <p className="text-xs text-slate-500 dark:text-zinc-400 text-center leading-relaxed">
               By tapping I Agree you confirm that you have read and accepted all of the above. These terms are shown once
               every 10 hours.
             </p>
@@ -2004,7 +2044,7 @@ export const CountriesView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => navigateStore('store')}
-                className="sm:w-36 min-h-[48px] px-5 py-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-sm font-semibold text-zinc-200 inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                className="sm:w-36 min-h-[48px] px-5 py-3 rounded-full bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.14] text-sm font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
                 Back
@@ -2019,7 +2059,7 @@ export const CountriesView: React.FC = () => {
                   }
                   setWaTermsAccepted(true);
                 }}
-                className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-white text-black hover:bg-zinc-200 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-[0_10px_30px_rgba(255,255,255,0.16)] transition-all active:scale-[0.98] cursor-pointer"
+                className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-slate-950 dark:bg-white text-white dark:text-black hover:bg-slate-800 dark:hover:bg-zinc-200 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-lg dark:shadow-[0_10px_30px_rgba(255,255,255,0.16)] transition-all active:scale-[0.98] cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 I Agree &amp; Continue
@@ -2256,15 +2296,6 @@ export const CountriesView: React.FC = () => {
               <Globe className="w-3.5 h-3.5" />
               By Country
             </button>
-            <button
-              type="button"
-              onClick={() => void loadAccountsInitial()}
-              disabled={accountsLoading}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/85 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
           </div>
         </div>
 
@@ -2418,6 +2449,17 @@ export const CountriesView: React.FC = () => {
                     inputMode="numeric"
                     value={minPriceInput}
                     onChange={(e) => setMinPriceInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const pMin = Number(minPriceInput);
+                        const pMax = Number(maxPriceInput);
+                        let minP = Number.isFinite(pMin) && pMin > 0 ? Math.floor(pMin) : null;
+                        let maxP = Number.isFinite(pMax) && pMax > 0 ? Math.floor(pMax) : null;
+                        if (minP && maxP && minP > maxP) [minP, maxP] = [maxP, minP];
+                        setServerFilters((prev) => ({ ...prev, minPrice: minP, maxPrice: maxP }));
+                      }
+                    }}
                     placeholder="e.g. 50"
                     className="w-32 min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
                   />
@@ -2431,6 +2473,17 @@ export const CountriesView: React.FC = () => {
                     inputMode="numeric"
                     value={maxPriceInput}
                     onChange={(e) => setMaxPriceInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const pMin = Number(minPriceInput);
+                        const pMax = Number(maxPriceInput);
+                        let minP = Number.isFinite(pMin) && pMin > 0 ? Math.floor(pMin) : null;
+                        let maxP = Number.isFinite(pMax) && pMax > 0 ? Math.floor(pMax) : null;
+                        if (minP && maxP && minP > maxP) [minP, maxP] = [maxP, minP];
+                        setServerFilters((prev) => ({ ...prev, minPrice: minP, maxPrice: maxP }));
+                      }
+                    }}
                     placeholder="e.g. 500"
                     className="w-32 min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono tabular-nums focus:border-slate-950 dark:focus:border-amber-400 focus:outline-none"
                   />
@@ -2545,6 +2598,17 @@ export const CountriesView: React.FC = () => {
                   inputMode="numeric"
                   value={minDaysInput}
                   onChange={(e) => setMinDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const dMin = Number(minDaysInput);
+                      const dMax = Number(maxDaysInput);
+                      let minD = Number.isFinite(dMin) && dMin > 0 ? Math.floor(dMin) : null;
+                      let maxD = Number.isFinite(dMax) && dMax > 0 ? Math.floor(dMax) : null;
+                      if (minD && maxD && minD > maxD) [minD, maxD] = [maxD, minD];
+                      setServerFilters((prev) => ({ ...prev, minPremiumDays: minD, maxPremiumDays: maxD }));
+                    }
+                  }}
                   placeholder="e.g. 30"
                   className="w-32 min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono tabular-nums focus:border-amber-600 dark:focus:border-amber-400 focus:outline-none"
                 />
@@ -2558,6 +2622,17 @@ export const CountriesView: React.FC = () => {
                   inputMode="numeric"
                   value={maxDaysInput}
                   onChange={(e) => setMaxDaysInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const dMin = Number(minDaysInput);
+                      const dMax = Number(maxDaysInput);
+                      let minD = Number.isFinite(dMin) && dMin > 0 ? Math.floor(dMin) : null;
+                      let maxD = Number.isFinite(dMax) && dMax > 0 ? Math.floor(dMax) : null;
+                      if (minD && maxD && minD > maxD) [minD, maxD] = [maxD, minD];
+                      setServerFilters((prev) => ({ ...prev, minPremiumDays: minD, maxPremiumDays: maxD }));
+                    }
+                  }}
                   placeholder="e.g. 365"
                   className="w-32 min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono tabular-nums focus:border-amber-600 dark:focus:border-amber-400 focus:outline-none"
                 />
@@ -2792,11 +2867,28 @@ export const CountriesView: React.FC = () => {
                 : `No ${TG_CATEGORY_META[activeCat].shortLabel.toLowerCase()} accounts matched your active filters right now.`}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {hasNextPage && (
+                <button
+                  type="button"
+                  onClick={() => void loadMoreAccounts()}
+                  disabled={loadingMore || autoLoadingAll}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                >
+                  {loadingMore ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Scanning more…
+                    </>
+                  ) : (
+                    'Scan More Pages'
+                  )}
+                </button>
+              )}
               {selectedCountry && (
                 <button
                   type="button"
                   onClick={() => setSelectedCountry(null)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   Show All Countries
                 </button>
@@ -2805,7 +2897,7 @@ export const CountriesView: React.FC = () => {
                 <button
                   type="button"
                   onClick={resetServerFilters}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/85 hover:bg-slate-200 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/85 hover:bg-slate-200 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                 >
                   Reset Filters
                 </button>
@@ -2814,11 +2906,20 @@ export const CountriesView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => switchCategoryInPlace('all', false)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/85 hover:bg-slate-200 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/85 hover:bg-slate-200 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                 >
                   Browse All Accounts
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => void loadAccountsInitial()}
+                disabled={accountsLoading}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/85 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
             </div>
           </div>
         ) : (
@@ -2950,48 +3051,59 @@ export const CountriesView: React.FC = () => {
                 {!hasNextPage ? ' · All available accounts loaded' : ''}
               </div>
 
-              {hasNextPage && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void loadMoreAccounts()}
-                    disabled={loadingMore || autoLoadingAll}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
-                  >
-                    {loadingMore ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Loading next page…
-                      </>
-                    ) : (
-                      <>
-                        Load More Accounts
-                        {totalApiItems !== null && totalApiItems > loadedCount
-                          ? ` (${(totalApiItems - loadedCount).toLocaleString()} left)`
-                          : ''}
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void startLoadAllAccounts()}
-                    className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-                      autoLoadingAll
-                        ? 'bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-400 hover:bg-red-100'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    }`}
-                  >
-                    {autoLoadingAll ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Stop Loading All
-                      </>
-                    ) : (
-                      'Load All'
-                    )}
-                  </button>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {hasNextPage && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void loadMoreAccounts()}
+                      disabled={loadingMore || autoLoadingAll}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {loadingMore ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Loading next page…
+                        </>
+                      ) : (
+                        <>
+                          Load More Accounts
+                          {totalApiItems !== null && totalApiItems > loadedCount
+                            ? ` (${(totalApiItems - loadedCount).toLocaleString()} left)`
+                            : ''}
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startLoadAllAccounts()}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        autoLoadingAll
+                          ? 'bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-400 hover:bg-red-100'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      {autoLoadingAll ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Stop Loading All
+                        </>
+                      ) : (
+                        'Load All'
+                      )}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadAccountsInitial()}
+                  disabled={accountsLoading}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/85 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -3816,23 +3928,23 @@ export const OrderResultView: React.FC = () => {
       </div>
 
       {order.kind === 'TG' && order.canFetchTgActions && (
-        <div className="rounded-[28px] bg-black/75 backdrop-blur-2xl border border-white/[0.12] p-5 sm:p-6 space-y-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
+        <div className="rounded-[28px] bg-white/92 dark:bg-black/75 backdrop-blur-2xl border border-slate-200/90 dark:border-white/[0.12] p-5 sm:p-6 space-y-3.5 shadow-[0_20px_50px_rgba(15,23,42,0.08)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="font-display font-bold text-sm text-white">Telegram Account Controls</h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <h2 className="font-display font-bold text-sm text-slate-950 dark:text-white">Telegram Account Controls</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 Get your login code, export session string, or permanently terminate the API hex bot session.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
               {order.botSessionTerminated && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-300 bg-rose-500/[0.14] border border-rose-500/30 px-2.5 py-0.5 rounded-full">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/[0.14] border border-rose-200 dark:border-rose-500/30 px-2.5 py-0.5 rounded-full">
                   <Check className="w-3 h-3" />
                   Bot Logged Out
                 </span>
               )}
               {order.otherSessionsTerminated && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 bg-emerald-500/[0.14] border border-emerald-500/30 px-2.5 py-0.5 rounded-full">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/[0.14] border border-emerald-200 dark:border-emerald-500/30 px-2.5 py-0.5 rounded-full">
                   <Check className="w-3 h-3" />
                   Secured
                 </span>
@@ -3844,7 +3956,7 @@ export const OrderResultView: React.FC = () => {
               type="button"
               disabled={tgCodeLoading}
               onClick={handleGetTgCode}
-              className="min-h-[44px] px-4 py-2.5 rounded-full bg-white text-black hover:bg-zinc-200 disabled:opacity-60 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-[0.98] cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 rounded-full bg-slate-950 dark:bg-white text-white dark:text-black hover:bg-slate-800 dark:hover:bg-zinc-200 disabled:opacity-60 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-[0.98] cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${tgCodeLoading ? 'animate-spin' : ''}`} />
               {tgCodeLoading ? 'Fetching Code…' : 'Get Login Code'}
@@ -3853,7 +3965,7 @@ export const OrderResultView: React.FC = () => {
               type="button"
               disabled={tgSessionLoading}
               onClick={handleGetTgSession}
-              className="min-h-[44px] px-4 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.14] disabled:opacity-60 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-[0.98] cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 rounded-full bg-slate-100 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.14] disabled:opacity-60 text-slate-900 dark:text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-[0.98] cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5" />
               {tgSessionLoading ? 'Loading Session…' : 'Session String'}
@@ -3864,7 +3976,7 @@ export const OrderResultView: React.FC = () => {
               type="button"
               disabled={tgBotTermLoading}
               onClick={handleTerminateTgBotSession}
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-rose-500/[0.14] hover:bg-rose-500/[0.24] border border-rose-500/35 disabled:opacity-60 text-rose-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-rose-50 dark:bg-rose-500/[0.14] hover:bg-rose-100 dark:hover:bg-rose-500/[0.24] border border-rose-200 dark:border-rose-500/35 disabled:opacity-60 text-rose-700 dark:text-rose-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer"
             >
               <Power className={`w-3.5 h-3.5 ${tgBotTermLoading ? 'animate-pulse' : ''}`} />
               {tgBotTermLoading
@@ -3877,9 +3989,9 @@ export const OrderResultView: React.FC = () => {
               type="button"
               disabled={tgResetLoading}
               onClick={handleResetTgSessions}
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] disabled:opacity-60 text-zinc-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-slate-100 dark:bg-white/[0.05] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.12] disabled:opacity-60 text-slate-800 dark:text-zinc-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer"
             >
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-300" />
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
               {tgResetLoading
                 ? 'Terminating Others…'
                 : order.otherSessionsTerminated

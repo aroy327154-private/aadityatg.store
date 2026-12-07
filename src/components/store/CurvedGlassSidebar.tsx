@@ -72,17 +72,13 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
 
   const goPage = (page: StorePage) => {
     navigateStore(page);
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      onSetExpanded(false);
-    }
+    onSetExpanded(false);
   };
 
   const goServer = (srv: 1 | 2 | 3) => {
     setCurrentServer(srv);
     navigateStore('countries');
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      onSetExpanded(false);
-    }
+    onSetExpanded(false);
   };
 
   const serviceSubItems = [
@@ -160,7 +156,7 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={() => onSetExpanded(false)}
-            className="fixed inset-0 z-40 bg-slate-950/35 dark:bg-black/55 backdrop-blur-[3px]"
+            className="fixed inset-0 z-50 bg-slate-950/40 dark:bg-black/60 backdrop-blur-[3px]"
             aria-hidden="true"
           />
         )}
@@ -275,30 +271,27 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
         </motion.aside>
       )}
 
-      {/* Expanded Curved Liquid-Glass Sidebar Drawer with Circular ("Gol Gol") Radial Opening */}
+      {/* Expanded Curved Liquid-Glass Sidebar Drawer */}
       <AnimatePresence>
         {expanded && (
           <motion.aside
             key="curved-glass-expanded"
             aria-label="All services and account menu"
             initial={{
-              clipPath: 'circle(24px at 36px 40px)',
-              opacity: 0.4,
-              scale: 0.92,
+              x: '-105%',
+              opacity: 0,
             }}
             animate={{
-              clipPath: 'circle(165% at 36px 40px)',
+              x: 0,
               opacity: 1,
-              scale: 1,
             }}
             exit={{
-              clipPath: 'circle(24px at 36px 40px)',
+              x: '-105%',
               opacity: 0,
-              scale: 0.92,
             }}
-            transition={{ duration: 0.46, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed left-3 sm:left-4 top-3 sm:top-4 bottom-3 sm:bottom-4 z-50 w-[min(308px,calc(100vw-24px))] rounded-[34px] flex flex-col overflow-hidden
-              bg-white/88 dark:bg-[#070709]/84 backdrop-blur-2xl
+            transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.9 }}
+            className="fixed left-3 sm:left-4 top-3 sm:top-4 bottom-3 sm:bottom-4 z-[60] w-[min(308px,calc(100vw-24px))] rounded-[34px] flex flex-col overflow-hidden
+              bg-white/92 dark:bg-[#070709]/88 backdrop-blur-2xl
               border border-slate-900/14 dark:border-white/20
               shadow-[0_32px_80px_-16px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.95),inset_-2px_0_18px_rgba(255,255,255,0.35)]
               dark:shadow-[0_36px_90px_-16px_rgba(0,0,0,0.96),inset_0_1px_0_rgba(255,255,255,0.24),inset_-2px_0_18px_rgba(255,255,255,0.06)]"
@@ -399,7 +392,7 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
                   className="w-full px-3.5 py-2.5 flex items-center justify-between text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/5 dark:hover:bg-white/8 transition-colors cursor-pointer"
                 >
                   <span className="flex items-center gap-3">
-                    <span className="w-7 h-7 rounded-full bg-white/10 border border-white/15 flex items-center justify-center">
+                    <span className="w-7 h-7 rounded-full bg-slate-900/8 dark:bg-white/10 border border-slate-900/12 dark:border-white/15 flex items-center justify-center">
                       <LayoutGrid className="w-3.5 h-3.5 text-slate-900 dark:text-white" />
                     </span>
                     <span>All Services</span>

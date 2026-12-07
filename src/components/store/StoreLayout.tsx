@@ -70,7 +70,7 @@ export const StoreLayout: React.FC<StoreLayoutProps> = ({ children }) => {
   const userInitial = (currentUser?.name || currentUser?.email || 'A')[0].toUpperCase();
 
   return (
-    <div className="relative min-h-screen text-slate-900 dark:text-slate-100 pb-28 md:pb-12 md:pl-[88px] flex flex-col">
+    <div className="relative min-h-screen text-slate-900 dark:text-slate-100 md:pl-[88px] flex flex-col">
       <CircularIntroSplash />
       <LiveAmbientBackdrop variant="ambient" theme={theme} className="fixed inset-0 -z-10" />
       <SnowfallOverlay tone={isDark ? 'dark' : 'light'} className="fixed inset-0 z-20" />
@@ -212,7 +212,7 @@ export const StoreLayout: React.FC<StoreLayoutProps> = ({ children }) => {
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-36 sm:pt-8 md:pb-14">
         <AnimatePresence mode="wait">
           <CircularPortalPage pageKey={storePage}>
             {children}

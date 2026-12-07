@@ -893,12 +893,23 @@ function parseLolzteamUnixSec(val: unknown): number | null {
   if (val === undefined || val === null || val === false || val === '' || val === 0) return null;
   if (typeof val === 'number') {
     if (!Number.isFinite(val) || val <= 0) return null;
+    // Ignore tiny integers (< 1e7) so relative day counts are not mistaken for 1970 timestamps
+    if (val < 1e7) return null;
     return val > 1e11 ? Math.floor(val / 1000) : Math.floor(val);
   }
   const s = String(val).trim();
+  if (!s) return null;
   if (/^\d{9,13}$/.test(s)) {
     const n = Number(s);
     return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
+  }
+  // Support DD.MM.YYYY (optional HH:mm(:ss)) common in RU/EU market responses
+  const dmyMatch = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (dmyMatch) {
+    const [, dd, mm, yyyy, hh = '12', min = '00', ss = '00'] = dmyMatch;
+    const iso = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}T${hh.padStart(2, '0')}:${min}:${ss}Z`;
+    const parsedDmy = Date.parse(iso);
+    if (Number.isFinite(parsedDmy)) return Math.floor(parsedDmy / 1000);
   }
   const parsed = Date.parse(s);
   return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
@@ -1094,10 +1105,26 @@ function extractLolzteamPremiumExpiresSec(item: Record<string, unknown>): number
 
 function extractLolzteamPremiumDaysLeft(item: Record<string, unknown>): number | null {
   const expiresSec = extractLolzteamPremiumExpiresSec(item);
-  if (expiresSec === null) return null;
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (expiresSec <= nowSec) return 0;
-  return Math.max(1, Math.ceil((expiresSec - nowSec) / 86400));
+  if (expiresSec !== null) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (expiresSec <= nowSec) return 0;
+    return Math.max(1, Math.ceil((expiresSec - nowSec) / 86400));
+  }
+  for (const key of [
+    'telegram_premium_days',
+    'telegram_premium_days_left',
+    'premium_days',
+    'premium_days_left',
+  ]) {
+    const raw = item[key];
+    if (raw !== undefined && raw !== null && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0 && n <= 3650) {
+        return Math.floor(n);
+      }
+    }
+  }
+  return null;
 }
 
 function getLolzteamPremiumState(item: Record<string, unknown>): boolean | null {
@@ -1961,11 +1988,12 @@ async function fetchLolzteamSingleBatch(
         : typeof data.has_next_page === 'boolean'
           ? data.has_next_page
           : null;
+    const effectivePage = hasCursor ? 1 : page;
     const hasNextPage =
       explicitNext !== null
         ? explicitNext
         : totalItems !== null
-          ? page * perPage < totalItems
+          ? effectivePage * perPage < totalItems
           : rawItems.length >= 20;
 
     const prices = rawItems
@@ -2041,23 +2069,25 @@ export async function fetchLolzteamAccountsPage(
     typeof filters?.maxPrice === 'number' && Number.isFinite(filters.maxPrice) && filters.maxPrice > 0
       ? filters.maxPrice
       : null;
-  const filterPmin =
-    userMinInr !== null ? Math.max(0.01, Number(((userMinInr / inrPerUsdWithMargin) * 0.82).toFixed(2))) : undefined;
-  const filterPmax =
-    userMaxInr !== null ? Math.max(0.05, Number(((userMaxInr / inrPerUsdWithMargin) * 1.18).toFixed(2))) : undefined;
+  let activeFilterPmin =
+    userMinInr !== null ? Math.max(0.01, Number(((userMinInr / inrPerUsdWithMargin) * 0.65).toFixed(2))) : undefined;
+  let activeFilterPmax =
+    userMaxInr !== null ? Math.max(0.05, Number(((userMaxInr / inrPerUsdWithMargin) * 1.35).toFixed(2))) : undefined;
 
   const loadWithCountryVariants = async (
     useSpam: boolean,
     reqPage: number,
     reqPmin?: number,
     reqPmax?: number,
+    orderByOverride?: string,
   ): Promise<LolzteamBatchResult> => {
     const batchOpts = {
       page: reqPage,
       pmin: reqPmin,
       pmax: reqPmax,
-      filterPmin,
-      filterPmax,
+      filterPmin: activeFilterPmin,
+      filterPmax: activeFilterPmax,
+      orderByOverride,
     };
     if (!hasCountryFilter) {
       return fetchLolzteamSingleBatch(cleanUrl, token, filters, undefined, useSpam, batchOpts);
@@ -2086,6 +2116,27 @@ export async function fetchLolzteamAccountsPage(
     batch = await loadWithCountryVariants(true, page, opts?.pmin, opts?.pmax);
   } catch (err) {
     primaryErr = err;
+  }
+
+  // Safety fallback if upstream pmin/pmax returned 0 items due to currency mismatch on provider account
+  if (
+    batch &&
+    batch.items.length === 0 &&
+    page === 1 &&
+    !opts?.pmin &&
+    !opts?.pmax &&
+    (activeFilterPmin !== undefined || activeFilterPmax !== undefined)
+  ) {
+    activeFilterPmin = undefined;
+    activeFilterPmax = undefined;
+    try {
+      const unpanged = await loadWithCountryVariants(true, page);
+      if (unpanged.items.length > 0) {
+        batch = unpanged;
+      }
+    } catch {
+      // keep original batch
+    }
   }
 
   const matchedPrimary = batch
@@ -2158,32 +2209,77 @@ export async function fetchLolzteamAccountsPage(
   collectBatchItems(batch);
 
   // If strict local filters (days, price, spam) yielded few/no matches while more pages exist, auto-scan extra pages
-  const hasStrictRangeFilter = Boolean(
-    userMinInr !== null ||
-      userMaxInr !== null ||
-      (typeof filters?.minPremiumDays === 'number' && filters.minPremiumDays > 0) ||
+  const hasPremiumDaysFilter = Boolean(
+    (typeof filters?.minPremiumDays === 'number' && filters.minPremiumDays > 0) ||
       (typeof filters?.maxPremiumDays === 'number' && filters.maxPremiumDays > 0),
   );
-  const maxExtraScans = hasStrictRangeFilter ? 4 : 2;
-  const minDesiredCount = hasStrictRangeFilter ? 8 : 1;
+  const hasPriceFilter = Boolean(userMinInr !== null || userMaxInr !== null);
+  const hasStrictRangeFilter = Boolean(hasPremiumDaysFilter || hasPriceFilter);
+  const maxExtraScans = hasPremiumDaysFilter ? 10 : hasPriceFilter ? 6 : 2;
+  const minDesiredCount = hasStrictRangeFilter ? 10 : 1;
+  const scanDeadline = Date.now() + 11000;
+  const usingCursor = Boolean((opts?.pmin && opts.pmin > 0) || (opts?.pmax && opts.pmax > 0));
   let lastBatch = batch;
   let extraScans = 0;
   while (
     accounts.length < minDesiredCount &&
     lastBatch.hasNextPage &&
-    !opts?.pmin &&
-    !opts?.pmax &&
-    extraScans < maxExtraScans
+    extraScans < maxExtraScans &&
+    Date.now() < scanDeadline
   ) {
     extraScans += 1;
     try {
-      await sleepMs(350);
-      const nextBatch = await loadWithCountryVariants(!usedFallback, lastBatch.page + 1);
+      await sleepMs(200);
+      let nextBatch: LolzteamBatchResult;
+      if (usingCursor) {
+        const isHighSort = filters?.sort === 'high';
+        const nextCursorPmin = !isHighSort ? lastBatch.nextPmin : opts?.pmin;
+        const nextCursorPmax = isHighSort ? lastBatch.nextPmax : opts?.pmax;
+        if (
+          (!isHighSort && (!nextCursorPmin || (lastBatch.nextPmin && opts?.pmin && lastBatch.nextPmin <= opts.pmin))) ||
+          (isHighSort && (!nextCursorPmax || (lastBatch.nextPmax && opts?.pmax && lastBatch.nextPmax >= opts.pmax)))
+        ) {
+          break;
+        }
+        nextBatch = await loadWithCountryVariants(
+          !usedFallback,
+          lastBatch.page + 1,
+          nextCursorPmin,
+          nextCursorPmax,
+        );
+      } else {
+        nextBatch = await loadWithCountryVariants(!usedFallback, lastBatch.page + 1);
+      }
       lastBatch = nextBatch;
       collectBatchItems(nextBatch);
     } catch {
       break;
     }
+  }
+
+  // Supplement page 1 for long-term Premium Days searches where cheapest price_to_up pages mostly hold short durations
+  if (page === 1 && hasPremiumDaysFilter && accounts.length < 5 && Date.now() < scanDeadline - 1200) {
+    for (let supPage = 1; supPage <= 2; supPage += 1) {
+      if (accounts.length >= minDesiredCount || Date.now() >= scanDeadline) break;
+      try {
+        await sleepMs(200);
+        const recentBatch = await loadWithCountryVariants(
+          !usedFallback,
+          supPage,
+          undefined,
+          undefined,
+          'pdate_to_down',
+        );
+        collectBatchItems(recentBatch);
+        if (!recentBatch.hasNextPage) break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  if (accounts.length > 1) {
+    accounts.sort((a, b) => (filters?.sort === 'high' ? b.price - a.price : a.price - b.price));
   }
 
   return {
@@ -2215,6 +2311,10 @@ export async function fetchLolzteamCountries(
     origin: getEffectiveOriginFilter(filters) || 'any',
     premium: filters?.premium || 'any',
     email: filters?.email || 'any',
+    minPrice: filters?.minPrice || null,
+    maxPrice: filters?.maxPrice || null,
+    minPremiumDays: filters?.minPremiumDays || null,
+    maxPremiumDays: filters?.maxPremiumDays || null,
     marginPct,
     usdtRate,
     serverCurrency,
@@ -2301,12 +2401,23 @@ export async function fetchLolzteamCountries(
 
   const accountCurrency = await resolveLolzteamAccountCurrency(cleanUrl, token);
 
+  const minCountryPrice =
+    typeof filters?.minPrice === 'number' && Number.isFinite(filters.minPrice) && filters.minPrice > 0
+      ? filters.minPrice
+      : null;
+  const maxCountryPrice =
+    typeof filters?.maxPrice === 'number' && Number.isFinite(filters.maxPrice) && filters.maxPrice > 0
+      ? filters.maxPrice
+      : null;
+
   for (const item of allRaw) {
     if (!itemMatchesLolzteamFilters(item, filters, usedFallback)) continue;
     const meta = extractItemCountryMeta(item);
     const groupKey = meta.iso || meta.code;
     const finalPrice = computeInrPrice(item, marginPct, usdtRate, serverCurrency, accountCurrency);
     if (finalPrice <= 0) continue;
+    if (minCountryPrice !== null && finalPrice < minCountryPrice) continue;
+    if (maxCountryPrice !== null && finalPrice > maxCountryPrice) continue;
     const prev = grouped.get(groupKey);
     if (!prev) {
       grouped.set(groupKey, {

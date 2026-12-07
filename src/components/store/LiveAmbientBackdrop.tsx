@@ -52,15 +52,13 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
 
     const resize = () => {
       const parent = canvas.parentElement;
-      const rect = parent
-        ? parent.getBoundingClientRect()
-        : { width: window.innerWidth, height: 300 };
-      width = Math.max(1, Math.floor(rect.width));
-      height = Math.max(1, Math.floor(rect.height));
-      canvas.width = width;
-      canvas.height = height;
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
+      const fallbackRect = parent ? parent.getBoundingClientRect() : null;
+      const rawW = parent ? parent.clientWidth || fallbackRect?.width || window.innerWidth : window.innerWidth;
+      const rawH = parent ? parent.clientHeight || fallbackRect?.height || 300 : 300;
+      width = Math.max(1, Math.floor(rawW));
+      height = Math.max(1, Math.floor(rawH));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
     };
 
     resize();
@@ -72,6 +70,7 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     if (resizeObserver && canvas.parentElement) {
       resizeObserver.observe(canvas.parentElement);
     }
+    window.addEventListener('resize', resize);
 
     const intersectionObserver =
       typeof IntersectionObserver !== 'undefined'
@@ -454,6 +453,7 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     if (reducedMotion) {
       drawCinema(2.4);
       return () => {
+        window.removeEventListener('resize', resize);
         resizeObserver?.disconnect();
         intersectionObserver?.disconnect();
       };
@@ -477,6 +477,7 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('resize', resize);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
     };

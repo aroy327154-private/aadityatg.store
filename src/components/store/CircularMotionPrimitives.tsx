@@ -16,27 +16,24 @@ export const CircularPortalPage: React.FC<{
       key={pageKey}
       initial={{
         opacity: 0,
-        scale: 0.91,
-        clipPath: 'circle(6% at 50% 38%)',
-        filter: 'blur(6px)',
+        scale: 0.96,
+        y: 10,
       }}
       animate={{
         opacity: 1,
         scale: 1,
-        clipPath: 'circle(155% at 50% 38%)',
-        filter: 'blur(0px)',
+        y: 0,
       }}
       exit={{
         opacity: 0,
-        scale: 0.95,
-        clipPath: 'circle(10% at 50% 38%)',
-        filter: 'blur(4px)',
+        scale: 0.98,
+        y: -6,
       }}
       transition={{
-        duration: 0.52,
+        duration: 0.34,
         ease: [0.16, 1, 0.3, 1],
       }}
-      className="relative will-change-transform"
+      className="relative"
     >
       {/* Expanding Concentric Liquid-Glass Shockwave Ring on Page Open */}
       <motion.span
