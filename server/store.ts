@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { maskSecret, validateExternalApiUrl } from './security.ts';
+import { resolveEffectiveEmailOtpConfig } from './emailOtp.ts';
 
 export interface ServerUserServiceDiscounts {
   server1ZeroMargin?: boolean;
@@ -24,6 +25,7 @@ export interface ServerUser {
   frozen: boolean;
   avatar?: string;
   authProvider?: 'password' | 'google';
+  emailVerified?: boolean;
   isReseller?: boolean;
   resellerExpires?: string | null;
   resellerGrantedBy?: 'purchase' | 'admin' | null;
@@ -235,6 +237,18 @@ export interface ServerGoogleAuthSettings {
   appId: string;
 }
 
+export interface ServerEmailOtpSettings {
+  enabled: boolean;
+  useImapCredentials: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  senderName: string;
+  smtpEmail: string;
+  smtpAppPassword: string;
+  requireOnRegister: boolean;
+  allowForgotPassword: boolean;
+}
+
 export interface ServerStoreSettings {
   support: string;
   supportCh: string;
@@ -298,6 +312,7 @@ export interface PersistedDb {
   imap: ServerImapSettings;
   githubBackup: ServerGithubBackupSettings;
   googleAuth: ServerGoogleAuthSettings;
+  emailOtp: ServerEmailOtpSettings;
   settings: ServerStoreSettings;
   resellerApi: ServerResellerApiSettings;
   tickets: ServerTicket[];
@@ -491,6 +506,17 @@ const INITIAL_DB: PersistedDb = {
     lastCommitUrl: '',
   },
   googleAuth: DEFAULT_GOOGLE_AUTH,
+  emailOtp: {
+    enabled: Boolean(process.env.GMAIL_OTP_USER && process.env.GMAIL_OTP_APP_PASSWORD),
+    useImapCredentials: false,
+    smtpHost: 'smtp.gmail.com',
+    smtpPort: 465,
+    senderName: 'AadityaTg.Store',
+    smtpEmail: '',
+    smtpAppPassword: '',
+    requireOnRegister: true,
+    allowForgotPassword: true,
+  },
   settings: {
     support: 'https://t.me/AADITYAXOFFICAL',
     supportCh: 'https://t.me/+yhaYNpSyF5U3Y2Q9',
@@ -601,6 +627,7 @@ function loadDbFromDisk(): PersistedDb {
       imap: { ...INITIAL_DB.imap, ...(parsed.imap || {}) },
       githubBackup: { ...INITIAL_DB.githubBackup, ...(parsed.githubBackup || {}) },
       googleAuth: { ...INITIAL_DB.googleAuth, ...(parsed.googleAuth || {}) },
+      emailOtp: { ...INITIAL_DB.emailOtp, ...(parsed.emailOtp || {}) },
       settings: { ...INITIAL_DB.settings, ...(parsed.settings || {}) },
       resellerApi: { ...INITIAL_DB.resellerApi, ...(parsed.resellerApi || {}) },
       usedUtrs: Array.isArray(parsed.usedUtrs) ? parsed.usedUtrs : [],
@@ -725,6 +752,7 @@ export function sanitizeUser(u: ServerUser) {
     avatar: u.avatar || '',
     hasPassword: Boolean(u.passwordHash),
     authProvider: u.authProvider || 'password',
+    emailVerified: Boolean(u.emailVerified || u.authProvider === 'google'),
     isReseller: Boolean(u.isReseller ?? resellerActive),
     isResellerActive: resellerActive,
     resellerExpires: u.resellerExpires ?? null,
@@ -800,6 +828,16 @@ export function getPublicGoogleAuthConfig() {
     authDomain: enabled ? authDomain : '',
     projectId: enabled ? projectId : '',
     appId: enabled ? appId : '',
+  };
+}
+
+export function getPublicEmailOtpConfig() {
+  const rt = resolveEffectiveEmailOtpConfig(db.emailOtp || INITIAL_DB.emailOtp, db.imap);
+  return {
+    enabled: rt.enabled,
+    configured: rt.configured,
+    requireOnRegister: Boolean(rt.enabled && rt.requireOnRegister),
+    allowForgotPassword: Boolean(rt.enabled && rt.allowForgotPassword),
   };
 }
 
@@ -1041,6 +1079,27 @@ export function getAdminPayload() {
           db.googleAuth?.appId,
       ),
     },
+    emailOtp: (() => {
+      const cfg = db.emailOtp || INITIAL_DB.emailOtp;
+      const rt = resolveEffectiveEmailOtpConfig(cfg, db.imap);
+      return {
+        enabled: Boolean(cfg.enabled),
+        configured: rt.configured,
+        effectiveActive: rt.enabled,
+        credentialSource: rt.credentialSource,
+        useImapCredentials: Boolean(cfg.useImapCredentials),
+        smtpHost: rt.host,
+        smtpPort: rt.port,
+        senderName: rt.senderName,
+        smtpEmail: cfg.smtpEmail || '',
+        effectiveEmail: rt.smtpEmail,
+        passConfigured: Boolean(cfg.smtpAppPassword || rt.smtpAppPassword),
+        dedicatedPassConfigured: Boolean(cfg.smtpAppPassword),
+        passMask: maskSecret(cfg.smtpAppPassword || rt.smtpAppPassword),
+        requireOnRegister: cfg.requireOnRegister !== false,
+        allowForgotPassword: cfg.allowForgotPassword !== false,
+      };
+    })(),
     settings: db.settings,
     tickets: db.tickets.map(normalizeTicket),
     broadcasts: db.broadcasts,
@@ -1169,6 +1228,16 @@ export function restoreDbFromBackup(
     if (!hostCheck.ok) return { ok: false, error: `Invalid IMAP host in backup: ${hostCheck.error}` };
   }
 
+  const rawEmailOtp = isPlainRecord(candidate.emailOtp)
+    ? (candidate.emailOtp as Partial<ServerEmailOtpSettings>)
+    : {};
+  if (typeof rawEmailOtp.smtpHost === 'string' && rawEmailOtp.smtpHost.trim()) {
+    const smtpHostCheck = validateExternalApiUrl(`https://${rawEmailOtp.smtpHost.trim()}`);
+    if (!smtpHostCheck.ok) {
+      return { ok: false, error: `Invalid SMTP host in backup: ${smtpHostCheck.error}` };
+    }
+  }
+
   const rawPrimary = isPlainRecord(candidate.primaryAdmin) ? candidate.primaryAdmin : null;
   const restoredPrimary =
     rawPrimary &&
@@ -1237,6 +1306,14 @@ export function restoreDbFromBackup(
       googleAuth: {
         ...defaults.googleAuth,
         ...(isPlainRecord(candidate.googleAuth) ? candidate.googleAuth : {}),
+      },
+      emailOtp: {
+        ...defaults.emailOtp,
+        ...rawEmailOtp,
+        smtpAppPassword:
+          typeof rawEmailOtp.smtpAppPassword === 'string' && rawEmailOtp.smtpAppPassword.trim()
+            ? rawEmailOtp.smtpAppPassword.trim()
+            : db.emailOtp.smtpAppPassword,
       },
       settings: { ...defaults.settings, ...rawSettings },
       resellerApi: {

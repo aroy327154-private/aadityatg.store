@@ -5,6 +5,7 @@ import { ToastContainer } from './components/ToastContainer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { StoreAuth } from './components/store/StoreAuth';
 import { StoreLayout } from './components/store/StoreLayout';
+import { GmailVerificationGate } from './components/store/GmailVerificationGate';
 import { MaintenanceView } from './components/store/MaintenanceView';
 import {
   BuyConfirmView,
@@ -60,6 +61,7 @@ const AppContent: React.FC = () => {
     adminData,
     booting,
     maintenance,
+    emailOtpConfig,
     isViewAs,
   } = useStore();
 
@@ -149,6 +151,16 @@ const AppContent: React.FC = () => {
     return <StoreAuth />;
   }
 
+  // Block already-registered unverified users until they verify their permanent Gmail via OTP
+  if (
+    !isViewAs &&
+    emailOtpConfig.enabled &&
+    !currentUser.emailVerified &&
+    currentUser.authProvider !== 'google'
+  ) {
+    return <GmailVerificationGate />;
+  }
+
   const renderStorePage = () => {
     switch (storePage) {
       case 'home':
@@ -193,10 +205,10 @@ const AppContent: React.FC = () => {
       <AnimatePresence mode="wait">
         <motion.div
           key={storePage}
-          initial={{ opacity: 0, y: 8 }}
+          initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -6 }}
-          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.72 }}
         >
           {renderStorePage()}
         </motion.div>

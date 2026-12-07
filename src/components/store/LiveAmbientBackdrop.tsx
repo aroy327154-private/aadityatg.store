@@ -48,29 +48,46 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     let paused = document.hidden;
     let inView = true;
     let lastDrawTime = 0;
+    let lastRenderT = 2.4;
     const FRAME_INTERVAL_MS = 33; // ~30fps fluid luxury cinema with low power use
 
-    const resize = () => {
+    const applySize = (force = false) => {
       const parent = canvas.parentElement;
       const fallbackRect = parent ? parent.getBoundingClientRect() : null;
       const rawW = parent ? parent.clientWidth || fallbackRect?.width || window.innerWidth : window.innerWidth;
       const rawH = parent ? parent.clientHeight || fallbackRect?.height || 300 : 300;
-      width = Math.max(1, Math.floor(rawW));
-      height = Math.max(1, Math.floor(rawH));
+      const nextW = Math.max(1, Math.floor(rawW));
+      const nextH = Math.max(1, Math.floor(rawH));
+      if (!force && width > 0 && height > 0) {
+        if (Math.abs(canvas.width - nextW) <= 4 && Math.abs(canvas.height - nextH) <= 4) {
+          return false;
+        }
+      }
+      width = nextW;
+      height = nextH;
+      const changed = canvas.width !== width || canvas.height !== height;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      return changed;
     };
 
-    resize();
+    applySize(true);
+
+    let drawCinemaFn: ((t: number) => void) | null = null;
+    const handleResize = () => {
+      if (applySize(false) && drawCinemaFn) {
+        drawCinemaFn(lastRenderT);
+      }
+    };
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' && canvas.parentElement
-        ? new ResizeObserver(() => resize())
+        ? new ResizeObserver(() => handleResize())
         : null;
     if (resizeObserver && canvas.parentElement) {
       resizeObserver.observe(canvas.parentElement);
     }
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', handleResize);
 
     const intersectionObserver =
       typeof IntersectionObserver !== 'undefined'
@@ -84,6 +101,7 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     intersectionObserver?.observe(canvas);
 
     const drawCinema = (t: number) => {
+      lastRenderT = t;
       const baseGrad = ctx.createLinearGradient(0, 0, width, height);
 
       if (variant === 'premium') {
@@ -450,15 +468,18 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
       ctx.restore();
     };
 
+    drawCinemaFn = drawCinema;
+
     if (reducedMotion) {
       drawCinema(2.4);
       return () => {
-        window.removeEventListener('resize', resize);
+        window.removeEventListener('resize', handleResize);
         resizeObserver?.disconnect();
         intersectionObserver?.disconnect();
       };
     }
 
+    drawCinema(0);
     const startTime = performance.now();
     const tick = (now: number) => {
       if (!paused && inView && now - lastDrawTime >= FRAME_INTERVAL_MS) {
@@ -477,7 +498,7 @@ export const LiveAmbientBackdrop: React.FC<LiveAmbientBackdropProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', handleResize);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
     };

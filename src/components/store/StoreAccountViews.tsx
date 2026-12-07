@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Camera,
   Check,
+  CheckCircle2,
   Copy,
   CreditCard,
   Crown,
@@ -12,10 +13,12 @@ import {
   Gift,
   ImagePlus,
   KeyRound,
+  Lock,
   LogOut,
   MessageSquare,
   Plus,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
@@ -1516,20 +1519,27 @@ export const ProfileView: React.FC = () => {
   const {
     currentUser,
     userState,
+    emailOtpConfig,
     logoutUser,
     navigateStore,
     isViewAs,
     exitViewAs,
     updateProfile,
     updateProfileAvatar,
+    sendProfileEmailOtp,
+    verifyProfileEmailOtp,
     changeUserPassword,
     showToast,
   } = useStore();
 
   const [name, setName] = useState(currentUser?.name || '');
   const [username, setUsername] = useState(currentUser?.username || '');
-  const [email, setEmail] = useState(currentUser?.email || '');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const [profileOtpSent, setProfileOtpSent] = useState(false);
+  const [profileOtp, setProfileOtp] = useState('');
+  const [sendingProfileOtp, setSendingProfileOtp] = useState(false);
+  const [verifyingProfileOtp, setVerifyingProfileOtp] = useState(false);
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [avatarLoadErr, setAvatarLoadErr] = useState(false);
@@ -1544,7 +1554,6 @@ export const ProfileView: React.FC = () => {
     if (currentUser) {
       setName(currentUser.name || '');
       setUsername(currentUser.username || '');
-      setEmail(currentUser.email || '');
     }
   }, [currentUser]);
 
@@ -1617,8 +1626,33 @@ export const ProfileView: React.FC = () => {
       return;
     }
     setSavingProfile(true);
-    await updateProfile(name, username, email);
+    const ok = await updateProfile(name, username, currentUser.email);
     setSavingProfile(false);
+    if (ok) {
+      setProfileOtpSent(false);
+      setProfileOtp('');
+    }
+  };
+
+  const handleSendProfileOtp = async () => {
+    setSendingProfileOtp(true);
+    const res = await sendProfileEmailOtp();
+    setSendingProfileOtp(false);
+    if (res.ok) setProfileOtpSent(true);
+  };
+
+  const handleVerifyProfileOtp = async () => {
+    if (profileOtp.trim().length !== 6) {
+      showToast('Enter the 6-digit Gmail OTP first', 'err');
+      return;
+    }
+    setVerifyingProfileOtp(true);
+    const res = await verifyProfileEmailOtp(profileOtp.trim());
+    setVerifyingProfileOtp(false);
+    if (res.ok) {
+      setProfileOtpSent(false);
+      setProfileOtp('');
+    }
   };
 
   const hasExistingPassword = currentUser.hasPassword !== false;
@@ -1856,19 +1890,74 @@ export const ProfileView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="prof-email" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Gmail / Email Address
-            </label>
-            <input
-              id="prof-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@gmail.com"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl glass-input text-sm focus:outline-none"
-            />
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="prof-email" className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Gmail / Email Address
+              </label>
+              {currentUser.emailVerified ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Verified · Permanent
+                </span>
+              ) : emailOtpConfig.enabled && !isViewAs ? (
+                <button
+                  type="button"
+                  disabled={sendingProfileOtp}
+                  onClick={() => void handleSendProfileOtp()}
+                  className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer disabled:opacity-60"
+                >
+                  {sendingProfileOtp ? 'Sending OTP…' : 'Verify via Gmail OTP'}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <Lock className="w-3 h-3" />
+                  Permanent
+                </span>
+              )}
+            </div>
+            <div className="relative">
+              <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="prof-email"
+                type="email"
+                readOnly
+                disabled
+                value={currentUser.email}
+                className="w-full min-h-[44px] pl-9 pr-3.5 py-2 rounded-xl glass-input text-sm opacity-80 cursor-not-allowed focus:outline-none"
+              />
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Gmail address is permanent once set and cannot be changed.
+            </p>
           </div>
+
+          {!currentUser.emailVerified && emailOtpConfig.enabled && !isViewAs && profileOtpSent && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                Enter 6-digit OTP sent to {currentUser.email}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={profileOtp}
+                  onChange={(e) => setProfileOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit OTP"
+                  className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg glass-input text-sm font-mono tracking-[0.2em] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={verifyingProfileOtp || profileOtp.length !== 6}
+                  onClick={() => void handleVerifyProfileOtp()}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  {verifyingProfileOtp ? 'Checking…' : 'Confirm'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <button
             type="submit"

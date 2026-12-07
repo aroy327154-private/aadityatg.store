@@ -154,9 +154,9 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.16 }}
             onClick={() => onSetExpanded(false)}
-            className="fixed inset-0 z-50 bg-slate-950/40 dark:bg-black/60 backdrop-blur-[3px]"
+            className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/68"
             aria-hidden="true"
           />
         )}
@@ -289,9 +289,9 @@ export const CurvedGlassSidebar: React.FC<CurvedGlassSidebarProps> = ({ expanded
               x: '-105%',
               opacity: 0,
             }}
-            transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.9 }}
-            className="fixed left-3 sm:left-4 top-3 sm:top-4 bottom-3 sm:bottom-4 z-[60] w-[min(308px,calc(100vw-24px))] rounded-[34px] flex flex-col overflow-hidden
-              bg-white/92 dark:bg-[#070709]/88 backdrop-blur-2xl
+            transition={{ type: 'spring', stiffness: 420, damping: 34, mass: 0.78 }}
+            className="fixed left-3 sm:left-4 top-3 sm:top-4 bottom-3 sm:bottom-4 z-[60] w-[min(308px,calc(100vw-24px))] rounded-[34px] flex flex-col overflow-hidden will-change-transform
+              bg-white/94 dark:bg-[#070709]/90 backdrop-blur-xl
               border border-slate-900/14 dark:border-white/20
               shadow-[0_32px_80px_-16px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.95),inset_-2px_0_18px_rgba(255,255,255,0.35)]
               dark:shadow-[0_36px_90px_-16px_rgba(0,0,0,0.96),inset_0_1px_0_rgba(255,255,255,0.24),inset_-2px_0_18px_rgba(255,255,255,0.06)]"

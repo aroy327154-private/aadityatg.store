@@ -148,7 +148,7 @@ export const SnowfallOverlay: React.FC<SnowfallOverlayProps> = ({
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const targetCount = width < 768 ? 34 : 58;
+      const targetCount = width < 768 ? 20 : 38;
       if (flakes.length === 0) {
         flakes = Array.from({ length: targetCount }, () => makeFlake(true));
       } else if (flakes.length < targetCount) {
@@ -171,6 +171,7 @@ export const SnowfallOverlay: React.FC<SnowfallOverlayProps> = ({
     const tick = (now: number) => {
       rafId = window.requestAnimationFrame(tick);
       if (paused) return;
+      if (now - lastTs < 28) return;
 
       const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) * 0.001));
       lastTs = now;

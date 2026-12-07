@@ -9,6 +9,7 @@ import {
   ImapInspectReport,
   OrderRecord,
   PaymentSettings,
+  PublicEmailOtpConfig,
   PublicGoogleAuthConfig,
   PublicMaintenanceStatus,
   PublicStoreState,
@@ -59,6 +60,7 @@ interface StoreContextValue {
   maintenance: PublicMaintenanceStatus;
   refreshMaintenance: () => Promise<void>;
   googleAuthConfig: PublicGoogleAuthConfig;
+  emailOtpConfig: PublicEmailOtpConfig;
 
   userState: PublicStoreState | null;
   currentUser: UserAccount | null;
@@ -106,11 +108,27 @@ interface StoreContextValue {
 
   // Storefront auth & account
   loginUser: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  registerUser: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  sendAuthOtp: (
+    email: string,
+    purpose: 'register' | 'reset',
+  ) => Promise<{ ok: boolean; error?: string; resendAfterSec?: number; expiresInSec?: number }>;
+  registerUser: (
+    name: string,
+    email: string,
+    password: string,
+    otp?: string,
+  ) => Promise<{ ok: boolean; error?: string; otpRequired?: boolean }>;
+  resetPasswordWithOtp: (
+    email: string,
+    otp: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   logoutUser: () => void;
   updateProfile: (name: string, username: string, email: string) => Promise<boolean>;
   updateProfileAvatar: (avatar: string | null) => Promise<boolean>;
+  sendProfileEmailOtp: () => Promise<{ ok: boolean; error?: string; resendAfterSec?: number }>;
+  verifyProfileEmailOtp: (otp: string) => Promise<{ ok: boolean; error?: string }>;
   changeUserPassword: (oldPassword: string, newPassword: string, confirmPassword: string) => Promise<boolean>;
   refreshUserState: () => Promise<void>;
 
@@ -287,6 +305,27 @@ interface StoreContextValue {
     projectId?: string;
     appId?: string;
   }) => Promise<boolean>;
+  saveEmailOtpSettings: (patch: {
+    enabled?: boolean;
+    useImapCredentials?: boolean;
+    smtpHost?: string;
+    smtpPort?: number;
+    senderName?: string;
+    smtpEmail?: string;
+    smtpAppPassword?: string;
+    clearAppPassword?: boolean;
+    requireOnRegister?: boolean;
+    allowForgotPassword?: boolean;
+  }) => Promise<boolean>;
+  testEmailOtpSettings: (draft?: {
+    useImapCredentials?: boolean;
+    smtpHost?: string;
+    smtpPort?: number;
+    senderName?: string;
+    smtpEmail?: string;
+    smtpAppPassword?: string;
+    testToEmail?: string;
+  }) => Promise<boolean>;
   saveGithubBackupSettings: (patch: {
     enabled?: boolean;
     repo?: string;
@@ -391,6 +430,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     authDomain: '',
     projectId: '',
     appId: '',
+  });
+  const [emailOtpConfig, setEmailOtpConfig] = useState<PublicEmailOtpConfig>({
+    enabled: false,
+    configured: false,
+    requireOnRegister: false,
+    allowForgotPassword: false,
   });
 
   // Tokens held strictly in React state memory (never localStorage)
@@ -569,6 +614,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         adminSetupRequired: boolean;
         maintenance?: PublicMaintenanceStatus;
         googleAuth?: PublicGoogleAuthConfig;
+        emailOtp?: PublicEmailOtpConfig;
         userToken?: string | null;
         userState?: PublicStoreState | null;
         adminState?: { adminUsername: string; token?: string | null; data: AdminStoreData } | null;
@@ -580,6 +626,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         if (res.data.googleAuth) {
           setGoogleAuthConfig(res.data.googleAuth);
+        }
+        if (res.data.emailOtp) {
+          setEmailOtpConfig(res.data.emailOtp);
         }
         if (res.data.userState) {
           setUserState(res.data.userState);
@@ -908,18 +957,68 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [showToast],
   );
 
+  const sendAuthOtp = useCallback(
+    async (email: string, purpose: 'register' | 'reset') => {
+      const res = await apiRequest<{ ok: boolean; expiresInSec?: number; resendAfterSec?: number }>(
+        '/api/auth/otp/send',
+        { method: 'POST', body: JSON.stringify({ email, purpose }) },
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.data.error || 'Could not send Gmail OTP' };
+      }
+      showToast('6-digit OTP sent to your Gmail inbox!');
+      return {
+        ok: true,
+        expiresInSec: res.data.expiresInSec,
+        resendAfterSec: res.data.resendAfterSec,
+      };
+    },
+    [showToast],
+  );
+
   const registerUser = useCallback(
-    async (name: string, email: string, password: string) => {
-      const res = await apiRequest<{ token: string; state: PublicStoreState }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({ name, email, password }),
-      });
-      if (!res.ok) return { ok: false, error: res.data.error || 'Registration failed' };
+    async (name: string, email: string, password: string, otp?: string) => {
+      const res = await apiRequest<{ token: string; state: PublicStoreState; otpRequired?: boolean }>(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name, email, password, otp }),
+        },
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: res.data.error || 'Registration failed',
+          otpRequired: Boolean(res.data.otpRequired),
+        };
+      }
       setViewAsState(null);
       setUserToken(res.data.token);
       setUserState(res.data.state);
       setStorePage('home');
-      showToast('Account created successfully');
+      showToast('Account created & verified successfully');
+      return { ok: true };
+    },
+    [showToast],
+  );
+
+  const resetPasswordWithOtp = useCallback(
+    async (email: string, otp: string, newPassword: string) => {
+      const res = await apiRequest<{ ok: boolean; token: string; state: PublicStoreState }>(
+        '/api/auth/forgot-password/reset',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email, otp, newPassword }),
+        },
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.data.error || 'Password reset failed' };
+      }
+      setViewAsState(null);
+      setUserToken(res.data.token);
+      setUserState(res.data.state);
+      setStorePage('home');
+      showToast('Password reset & signed in!');
       return { ok: true };
     },
     [showToast],
@@ -998,6 +1097,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setUserState((prev) => (prev ? { ...prev, user: res.data.user } : prev));
       showToast(avatar ? 'Profile photo updated' : 'Profile photo removed');
       return true;
+    },
+    [userToken, showToast],
+  );
+
+  const sendProfileEmailOtp = useCallback(async () => {
+    if (!userToken) return { ok: false, error: 'Sign in required' };
+    const res = await apiRequest<{ ok: boolean; resendAfterSec?: number }>(
+      '/api/account/email-otp/send',
+      { method: 'POST', body: JSON.stringify({}) },
+      userToken,
+    );
+    if (!res.ok) {
+      showToast(res.data.error || 'Could not send Gmail OTP', 'err');
+      return { ok: false, error: res.data.error };
+    }
+    showToast('6-digit OTP sent to your Gmail!');
+    return { ok: true, resendAfterSec: res.data.resendAfterSec };
+  }, [userToken, showToast]);
+
+  const verifyProfileEmailOtp = useCallback(
+    async (otp: string) => {
+      if (!userToken) return { ok: false, error: 'Sign in required' };
+      const res = await apiRequest<{ ok: boolean; user: UserAccount }>(
+        '/api/account/email-otp/verify',
+        { method: 'POST', body: JSON.stringify({ otp }) },
+        userToken,
+      );
+      if (!res.ok) {
+        showToast(res.data.error || 'Invalid OTP', 'err');
+        return { ok: false, error: res.data.error };
+      }
+      setUserState((prev) => (prev ? { ...prev, user: res.data.user } : prev));
+      showToast('Gmail verified successfully!');
+      return { ok: true };
     },
     [userToken, showToast],
   );
@@ -2420,6 +2553,68 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [adminToken, showToast],
   );
 
+  const saveEmailOtpSettings = useCallback(
+    async (patch: {
+      enabled?: boolean;
+      useImapCredentials?: boolean;
+      smtpHost?: string;
+      smtpPort?: number;
+      senderName?: string;
+      smtpEmail?: string;
+      smtpAppPassword?: string;
+      clearAppPassword?: boolean;
+      requireOnRegister?: boolean;
+      allowForgotPassword?: boolean;
+    }): Promise<boolean> => {
+      if (!adminToken) return false;
+      const res = await apiRequest<{
+        data: AdminStoreData;
+        emailOtp?: PublicEmailOtpConfig;
+      }>(
+        '/api/admin/email-otp',
+        { method: 'PUT', body: JSON.stringify(patch) },
+        adminToken,
+      );
+      if (!res.ok) {
+        showToast(res.data.error || 'Failed to save Gmail OTP settings', 'err');
+        return false;
+      }
+      setAdminData(res.data.data);
+      if (res.data.emailOtp) {
+        setEmailOtpConfig(res.data.emailOtp);
+      }
+      showToast('Gmail OTP settings saved');
+      return true;
+    },
+    [adminToken, showToast],
+  );
+
+  const testEmailOtpSettings = useCallback(
+    async (draft?: {
+      useImapCredentials?: boolean;
+      smtpHost?: string;
+      smtpPort?: number;
+      senderName?: string;
+      smtpEmail?: string;
+      smtpAppPassword?: string;
+      testToEmail?: string;
+    }): Promise<boolean> => {
+      if (!adminToken) return false;
+      const res = await apiRequest<{ ok: boolean; detail: string }>(
+        '/api/admin/email-otp/test',
+        { method: 'POST', body: JSON.stringify(draft || {}) },
+        adminToken,
+      );
+      if (!res.ok) {
+        showToast(res.data.error || 'Gmail SMTP test failed', 'err');
+        return false;
+      }
+      showToast(res.data.detail);
+      return true;
+    },
+    [adminToken, showToast],
+  );
+
   const saveGithubBackupSettings = useCallback(
     async (patch: {
       enabled?: boolean;
@@ -2533,6 +2728,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     maintenance,
     refreshMaintenance,
     googleAuthConfig,
+    emailOtpConfig,
     userState: activeStoreState,
     currentUser,
     adminData,
@@ -2574,11 +2770,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     confirmAction,
     closeConfirm,
     loginUser,
+    sendAuthOtp,
     registerUser,
+    resetPasswordWithOtp,
     loginWithGoogle,
     logoutUser,
     updateProfile,
     updateProfileAvatar,
+    sendProfileEmailOtp,
+    verifyProfileEmailOtp,
     changeUserPassword,
     refreshUserState,
     fetchServerApps,
@@ -2668,6 +2868,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     removeSmmService,
     saveStoreSettings,
     saveGoogleAuthSettings,
+    saveEmailOtpSettings,
+    testEmailOtpSettings,
     saveGithubBackupSettings,
     runGithubBackupNow,
     downloadFullBackup,

@@ -23,6 +23,7 @@ import {
   getDb,
   getEffectiveUserCatalogDiscountPct,
   getEffectiveUserServerMargin,
+  getPublicEmailOtpConfig,
   getPublicGoogleAuthConfig,
   getPublicUserPayload,
   isUserResellerActive,
@@ -97,6 +98,14 @@ import {
   findUserByIdentifier,
   generateSecureApiKey,
 } from './server/resellerApi.ts';
+import {
+  isValidEmailAddress,
+  issueAndSendEmailOtp,
+  resolveEffectiveEmailOtpConfig,
+  sendTestGmailOtpEmail,
+  verifyEmailOtpChallenge,
+  type EmailOtpPurpose,
+} from './server/emailOtp.ts';
 
 dotenv.config();
 
@@ -304,6 +313,20 @@ function requireUser(req: express.Request, res: express.Response): ServerUser | 
   return user;
 }
 
+function requireVerifiedUser(req: express.Request, res: express.Response): ServerUser | null {
+  const user = requireUser(req, res);
+  if (!user) return null;
+  const emailOtpCfg = getPublicEmailOtpConfig();
+  if (emailOtpCfg.enabled && !user.emailVerified && user.authProvider !== 'google') {
+    res.status(403).json({
+      error: 'Please verify your Gmail via OTP before using store services.',
+      emailVerificationRequired: true,
+    });
+    return null;
+  }
+  return user;
+}
+
 function requireAdmin(req: express.Request, res: express.Response): string | null {
   const admin = getRequestAdmin(req);
   if (!admin) {
@@ -356,6 +379,7 @@ app.get('/api/bootstrap', (req, res) => {
     adminSetupRequired: isAdminSetupRequired(),
     maintenance: getPublicMaintenancePayload(),
     googleAuth: getPublicGoogleAuthConfig(),
+    emailOtp: getPublicEmailOtpConfig(),
     userToken: activeUserToken,
     userState: user && !user.banned ? getPublicUserPayload(user) : null,
     adminState: adminUsername
@@ -379,17 +403,88 @@ app.get('/api/public/maintenance', (_req, res) => {
 });
 
 app.get('/api/public/auth-config', (_req, res) => {
-  res.json({ googleAuth: getPublicGoogleAuthConfig() });
+  res.json({
+    googleAuth: getPublicGoogleAuthConfig(),
+    emailOtp: getPublicEmailOtpConfig(),
+  });
+});
+
+app.post('/api/auth/otp/send', async (req, res) => {
+  const { email, purpose } = (req.body || {}) as { email?: string; purpose?: EmailOtpPurpose };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const safePurpose: EmailOtpPurpose | null =
+    purpose === 'register' || purpose === 'reset' ? purpose : null;
+
+  if (!safePurpose) {
+    return res.status(400).json({ error: 'Invalid OTP purpose' });
+  }
+  if (!isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid Gmail / email address is required' });
+  }
+
+  const db = getDb();
+  const runtime = resolveEffectiveEmailOtpConfig(db.emailOtp, db.imap);
+  if (!runtime.enabled) {
+    return res.status(503).json({
+      error: 'Gmail OTP verification is currently disabled or not configured.',
+    });
+  }
+  if (safePurpose === 'reset' && !runtime.allowForgotPassword) {
+    return res.status(403).json({
+      error: 'Password reset via Gmail OTP is currently disabled by the store administrator.',
+    });
+  }
+
+  const existingUser = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (safePurpose === 'register' && existingUser) {
+    return res.status(409).json({ error: 'An account with this email already exists' });
+  }
+  if (safePurpose === 'reset') {
+    if (!existingUser) {
+      return res.status(404).json({ error: 'No account found with this email address' });
+    }
+    if (existingUser.banned) {
+      return res.status(403).json({ error: 'This account has been suspended. Contact support.' });
+    }
+  }
+
+  const clientIp =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0]
+      : req.ip) || 'unknown';
+
+  const result = await issueAndSendEmailOtp({
+    runtime,
+    email: cleanEmail,
+    purpose: safePurpose,
+    clientIp: String(clientIp),
+  });
+  if (!result.ok) {
+    return res.status(result.status).json({
+      error: result.error,
+      retryAfterSec: result.retryAfterSec,
+    });
+  }
+  return res.json({
+    ok: true,
+    expiresInSec: result.expiresInSec,
+    resendAfterSec: result.resendAfterSec,
+  });
 });
 
 app.post('/api/auth/register', (req, res) => {
-  const { name, email, password } = req.body as { name?: string; email?: string; password?: string };
+  const { name, email, password, otp } = (req.body || {}) as {
+    name?: string;
+    email?: string;
+    password?: string;
+    otp?: string;
+  };
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanName = String(name || '').trim();
   const rawPass = String(password || '');
 
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    return res.status(400).json({ error: 'Valid email address is required' });
+  if (!isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid Gmail / email address is required' });
   }
   if (rawPass.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
@@ -400,12 +495,26 @@ app.post('/api/auth/register', (req, res) => {
     return res.status(409).json({ error: 'An account with this email already exists' });
   }
 
+  const emailOtpCfg = getPublicEmailOtpConfig();
+  if (emailOtpCfg.requireOnRegister) {
+    const check = verifyEmailOtpChallenge({
+      email: cleanEmail,
+      purpose: 'register',
+      otp: String(otp || ''),
+      consume: true,
+    });
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error, otpRequired: true });
+    }
+  }
+
   const newUser: ServerUser = {
     id: Math.floor(100000 + Math.random() * 899999),
     name: cleanName || cleanEmail.split('@')[0],
     username: cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, ''),
     email: cleanEmail,
     passwordHash: hashPassword(rawPass),
+    emailVerified: Boolean(emailOtpCfg.requireOnRegister),
     balance: 0,
     deposited: 0,
     joined: new Date().toISOString().slice(0, 10),
@@ -419,6 +528,56 @@ app.post('/api/auth/register', (req, res) => {
   const token = signSessionToken({ role: 'user', userId: newUser.id });
   setSessionCookie(req, res, USER_SESSION_COOKIE, token);
   return res.status(201).json({ token, state: getPublicUserPayload(newUser) });
+});
+
+app.post('/api/auth/forgot-password/reset', (req, res) => {
+  const { email, otp, newPassword } = (req.body || {}) as {
+    email?: string;
+    otp?: string;
+    newPassword?: string;
+  };
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawPass = String(newPassword || '');
+
+  const db = getDb();
+  const runtime = resolveEffectiveEmailOtpConfig(db.emailOtp, db.imap);
+  if (!runtime.enabled || !runtime.allowForgotPassword) {
+    return res.status(403).json({
+      error: 'Password reset via Gmail OTP is currently disabled.',
+    });
+  }
+  if (!isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid Gmail / email address is required' });
+  }
+  if (rawPass.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  }
+
+  const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (!user) {
+    return res.status(404).json({ error: 'No account found with this email address' });
+  }
+  if (user.banned) {
+    return res.status(403).json({ error: 'This account has been suspended. Contact support.' });
+  }
+
+  const check = verifyEmailOtpChallenge({
+    email: cleanEmail,
+    purpose: 'reset',
+    otp: String(otp || ''),
+    consume: true,
+  });
+  if (!check.ok) {
+    return res.status(400).json({ error: check.error });
+  }
+
+  user.passwordHash = hashPassword(rawPass);
+  user.emailVerified = true;
+  saveDb();
+
+  const token = signSessionToken({ role: 'user', userId: user.id });
+  setSessionCookie(req, res, USER_SESSION_COOKIE, token);
+  return res.json({ ok: true, token, state: getPublicUserPayload(user) });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -470,10 +629,16 @@ app.post('/api/auth/google', async (req, res) => {
       if (user.banned) {
         return res.status(403).json({ error: 'This account has been suspended. Contact support.' });
       }
+      let dirty = false;
+      if (!user.emailVerified) {
+        user.emailVerified = true;
+        dirty = true;
+      }
       if (!user.name && decoded.name) {
         user.name = String(decoded.name).trim().slice(0, 80);
-        saveDb();
+        dirty = true;
       }
+      if (dirty) saveDb();
     } else {
       isNewUser = true;
       const baseUsername = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '') || 'user';
@@ -488,6 +653,7 @@ app.post('/api/auth/google', async (req, res) => {
         email: cleanEmail,
         passwordHash: '',
         authProvider: 'google',
+        emailVerified: true,
         balance: 0,
         deposited: 0,
         joined: new Date().toISOString().slice(0, 10),
@@ -569,19 +735,18 @@ app.put('/api/account/profile', (req, res) => {
     if (!cleanName) {
       return res.status(400).json({ error: 'Name cannot be empty' });
     }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      return res.status(400).json({ error: 'Valid Gmail / email address is required' });
-    }
-
-    const db = getDb();
-    const duplicate = db.users.find((u) => u.id !== user.id && u.email.toLowerCase() === cleanEmail);
-    if (duplicate) {
-      return res.status(409).json({ error: 'Another account is already using this email' });
+    if (
+      Object.prototype.hasOwnProperty.call(req.body || {}, 'email') &&
+      user.email &&
+      cleanEmail !== user.email.toLowerCase()
+    ) {
+      return res.status(403).json({
+        error: 'Gmail / email address is permanent once registered and cannot be changed.',
+      });
     }
 
     user.name = cleanName;
     user.username = cleanUsername || user.username;
-    user.email = cleanEmail;
   }
 
   if (hasAvatarField) {
@@ -593,6 +758,51 @@ app.put('/api/account/profile', (req, res) => {
   broadcastAdminUpdate();
 
   return res.json({ user: sanitizeUser(user) });
+});
+
+// Logged-in User Gmail OTP Verification
+app.post('/api/account/email-otp/send', async (req, res) => {
+  const user = requireUser(req, res);
+  if (!user) return;
+  const db = getDb();
+  const runtime = resolveEffectiveEmailOtpConfig(db.emailOtp, db.imap);
+  if (!runtime.enabled) {
+    return res.status(503).json({ error: 'Gmail OTP verification is currently disabled by Admin.' });
+  }
+  const clientIp =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0]
+      : req.ip) || 'unknown';
+  const result = await issueAndSendEmailOtp({
+    runtime,
+    email: user.email,
+    purpose: 'verify-email',
+    clientIp: String(clientIp),
+  });
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error, retryAfterSec: result.retryAfterSec });
+  }
+  return res.json({ ok: true, expiresInSec: result.expiresInSec, resendAfterSec: result.resendAfterSec });
+});
+
+app.post('/api/account/email-otp/verify', (req, res) => {
+  const user = requireUser(req, res);
+  if (!user) return;
+  const { otp } = (req.body || {}) as { otp?: string };
+  const check = verifyEmailOtpChallenge({
+    email: user.email,
+    purpose: 'verify-email',
+    otp: String(otp || ''),
+    consume: true,
+  });
+  if (!check.ok) {
+    return res.status(400).json({ error: check.error });
+  }
+  user.emailVerified = true;
+  saveDb();
+  broadcastUserState(user.id);
+  broadcastAdminUpdate();
+  return res.json({ ok: true, user: sanitizeUser(user) });
 });
 
 // User Password Update (requires Old Password if already set + New Password + Confirm Password)
@@ -826,7 +1036,7 @@ function sanitizeProductImages(raw: unknown): { ok: true; value: string[] } | { 
 }
 
 app.get('/api/providers/apps', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -968,7 +1178,7 @@ function matchesManualStockFilters(
 }
 
 app.get('/api/providers/countries', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const serverNo = Number(req.query.server) as 1 | 2 | 3;
@@ -1073,13 +1283,13 @@ app.get('/api/providers/countries', async (req, res) => {
 });
 
 app.get('/api/providers/world-countries', (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   return res.json({ countries: getAllWorldCountries() });
 });
 
 app.get('/api/providers/tg-accounts', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const rawCountry = String(req.query.country || '').trim();
@@ -1227,7 +1437,7 @@ app.get('/api/providers/tg-accounts', async (req, res) => {
 
 app.post('/api/orders/buy', async (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
 
@@ -1509,7 +1719,7 @@ app.post('/api/orders/buy', async (req, res) => {
 });
 
 app.post('/api/orders/:id/check-otp', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1559,7 +1769,7 @@ app.post('/api/orders/:id/check-otp', async (req, res) => {
 });
 
 app.post('/api/orders/:id/retry-otp', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1597,7 +1807,7 @@ app.post('/api/orders/:id/retry-otp', async (req, res) => {
 });
 
 app.post('/api/orders/:id/cancel', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1654,7 +1864,7 @@ app.post('/api/orders/:id/cancel', async (req, res) => {
 });
 
 app.post('/api/orders/:id/tg-code', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1685,7 +1895,7 @@ app.post('/api/orders/:id/tg-code', async (req, res) => {
 });
 
 app.post('/api/orders/:id/tg-session', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1713,7 +1923,7 @@ app.post('/api/orders/:id/tg-session', async (req, res) => {
 });
 
 app.post('/api/orders/:id/tg-reset-sessions', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1747,7 +1957,7 @@ app.post('/api/orders/:id/tg-reset-sessions', async (req, res) => {
 });
 
 app.post('/api/orders/:id/tg-terminate-bot', async (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -1804,7 +2014,7 @@ app.post('/api/orders/:id/tg-terminate-bot', async (req, res) => {
 
 app.post('/api/orders/digital', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
   if (inFlightUserBuys.has(user.id)) {
@@ -1845,7 +2055,7 @@ app.post('/api/orders/digital', (req, res) => {
 
 app.post('/api/orders/smm', async (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
   if (inFlightUserBuys.has(user.id)) {
@@ -1947,7 +2157,7 @@ app.post('/api/orders/smm', async (req, res) => {
 // Does NOT auto-generate an API key — user clicks "Generate API Key" when ready!
 app.post('/api/reseller/buy-key', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
   if (inFlightUserBuys.has(user.id)) {
@@ -2012,7 +2222,7 @@ app.post('/api/reseller/buy-key', (req, res) => {
 // Manual API Key Generation for active Resellers (FREE — never auto-generated on purchase/grant)
 app.post('/api/reseller/generate-key', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
   if (!isUserResellerActive(user)) {
@@ -2067,7 +2277,7 @@ app.post('/api/reseller/generate-key', (req, res) => {
 
 app.post('/api/reseller/renew-key', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
   if (inFlightUserBuys.has(user.id)) {
@@ -2140,7 +2350,7 @@ app.post('/api/reseller/renew-key', (req, res) => {
 
 app.post('/api/reseller/rotate-key', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
   if (user.frozen) return res.status(403).json({ error: 'Your wallet is currently frozen' });
 
@@ -2172,7 +2382,7 @@ app.post('/api/reseller/rotate-key', (req, res) => {
 
 app.post('/api/deposits', async (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const { method, amount, utr, screenshot } = req.body as {
@@ -2348,7 +2558,7 @@ app.post('/api/deposits', async (req, res) => {
 });
 
 async function handleVerifyDepositRequest(req: express.Request, res: express.Response) {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -2486,7 +2696,7 @@ app.post('/api/deposits/:id/verify', handleVerifyDepositRequest);
 
 app.post('/api/redeem', (req, res) => {
   if (rejectIfMaintenance(req, res)) return;
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const code = String((req.body as { code?: string }).code || '').trim().toUpperCase();
@@ -2521,7 +2731,7 @@ app.post('/api/redeem', (req, res) => {
 });
 
 app.post('/api/tickets', (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const { cat, message } = req.body as { cat?: ServerDeposit['method']; message?: string };
@@ -2571,7 +2781,7 @@ app.post('/api/tickets', (req, res) => {
 });
 
 app.post('/api/tickets/:id/messages', (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const ticketId = Number(req.params.id);
@@ -2596,7 +2806,7 @@ app.post('/api/tickets/:id/messages', (req, res) => {
 });
 
 app.post('/api/tickets/:id/reopen', (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -2618,7 +2828,7 @@ app.post('/api/tickets/:id/reopen', (req, res) => {
 });
 
 app.post('/api/tickets/:id/read', (req, res) => {
-  const user = requireUser(req, res);
+  const user = requireVerifiedUser(req, res);
   if (!user) return;
 
   const db = getDb();
@@ -4172,6 +4382,107 @@ app.put('/api/admin/google-auth', (req, res) => {
 
   saveDb();
   return res.json({ data: getAdminPayload(), googleAuth: getPublicGoogleAuthConfig() });
+});
+
+app.put('/api/admin/email-otp', (req, res) => {
+  const adminUsername = requireAdmin(req, res);
+  if (!adminUsername) return;
+  const db = getDb();
+  const sub = db.admins.find((a) => a.username === adminUsername);
+  if (sub && !sub.p_settings) {
+    return res.status(403).json({ error: 'Settings permission required for Gmail OTP configuration' });
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  if (typeof body.enabled === 'boolean') {
+    db.emailOtp.enabled = body.enabled;
+  }
+  if (typeof body.useImapCredentials === 'boolean') {
+    db.emailOtp.useImapCredentials = body.useImapCredentials;
+  }
+  if (typeof body.smtpHost === 'string' && body.smtpHost.trim()) {
+    const cleanHost = body.smtpHost.trim().toLowerCase();
+    const hostCheck = validateExternalApiUrl(`https://${cleanHost}`);
+    if (!hostCheck.ok) return res.status(400).json({ error: 'Invalid SMTP host' });
+    db.emailOtp.smtpHost = cleanHost;
+  }
+  if (body.smtpPort !== undefined) {
+    const portNum = Number(body.smtpPort);
+    db.emailOtp.smtpPort = portNum === 587 ? 587 : 465;
+  }
+  if (typeof body.senderName === 'string') {
+    db.emailOtp.senderName = body.senderName.trim().slice(0, 60) || 'AadityaTg.Store';
+  }
+  if (typeof body.smtpEmail === 'string') {
+    const cleanEmail = body.smtpEmail.trim().toLowerCase();
+    if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+      return res.status(400).json({ error: 'Valid Gmail sender address required' });
+    }
+    db.emailOtp.smtpEmail = cleanEmail;
+  }
+  if (body.clearAppPassword === true) {
+    db.emailOtp.smtpAppPassword = '';
+  } else if (typeof body.smtpAppPassword === 'string' && body.smtpAppPassword.trim()) {
+    db.emailOtp.smtpAppPassword = body.smtpAppPassword.replace(/\s+/g, '').trim().slice(0, 120);
+  }
+  if (typeof body.requireOnRegister === 'boolean') {
+    db.emailOtp.requireOnRegister = body.requireOnRegister;
+  }
+  if (typeof body.allowForgotPassword === 'boolean') {
+    db.emailOtp.allowForgotPassword = body.allowForgotPassword;
+  }
+
+  saveDb();
+  return res.json({ data: getAdminPayload(), emailOtp: getPublicEmailOtpConfig() });
+});
+
+app.post('/api/admin/email-otp/test', async (req, res) => {
+  const adminUsername = requireAdmin(req, res);
+  if (!adminUsername) return;
+  const db = getDb();
+  const sub = db.admins.find((a) => a.username === adminUsername);
+  if (sub && !sub.p_settings) {
+    return res.status(403).json({ error: 'Settings permission required for Gmail OTP test' });
+  }
+
+  const body = (req.body || {}) as {
+    useImapCredentials?: boolean;
+    smtpHost?: string;
+    smtpPort?: number;
+    senderName?: string;
+    smtpEmail?: string;
+    smtpAppPassword?: string;
+    testToEmail?: string;
+  };
+
+  const mergedCfg = {
+    ...db.emailOtp,
+    ...(typeof body.useImapCredentials === 'boolean'
+      ? { useImapCredentials: body.useImapCredentials }
+      : {}),
+    ...(body.smtpHost?.trim() ? { smtpHost: body.smtpHost.trim().toLowerCase() } : {}),
+    ...(body.smtpPort ? { smtpPort: Number(body.smtpPort) === 587 ? 587 : 465 } : {}),
+    ...(body.senderName?.trim() ? { senderName: body.senderName.trim().slice(0, 60) } : {}),
+    ...(body.smtpEmail?.trim() ? { smtpEmail: body.smtpEmail.trim().toLowerCase() } : {}),
+    ...(body.smtpAppPassword?.trim()
+      ? { smtpAppPassword: body.smtpAppPassword.replace(/\s+/g, '').trim() }
+      : {}),
+  };
+
+  const runtime = resolveEffectiveEmailOtpConfig(mergedCfg, db.imap);
+  if (!runtime.configured) {
+    return res.status(400).json({
+      error:
+        'Configure a Gmail address and 16-char Google App Password (or enable Reuse FamPay IMAP Gmail) first.',
+    });
+  }
+
+  const recipient = String(body.testToEmail || runtime.smtpEmail).trim().toLowerCase();
+  const result = await sendTestGmailOtpEmail(runtime, recipient);
+  if (!result.ok) {
+    return res.status(502).json({ error: result.error });
+  }
+  return res.json({ ok: true, detail: result.detail });
 });
 
 app.put('/api/admin/github-backup', (req, res) => {

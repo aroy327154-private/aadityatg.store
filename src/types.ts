@@ -75,6 +75,7 @@ export interface UserAccount {
   avatar?: string;
   hasPassword?: boolean;
   authProvider?: 'password' | 'google';
+  emailVerified?: boolean;
   isReseller?: boolean;
   isResellerActive?: boolean;
   resellerExpires?: string | null;
@@ -374,6 +375,31 @@ export interface AdminGoogleAuthConfig extends PublicGoogleAuthConfig {
   configured: boolean;
 }
 
+export interface PublicEmailOtpConfig {
+  enabled: boolean;
+  configured: boolean;
+  requireOnRegister: boolean;
+  allowForgotPassword: boolean;
+}
+
+export interface AdminEmailOtpConfig {
+  enabled: boolean;
+  configured: boolean;
+  effectiveActive: boolean;
+  credentialSource: 'dedicated' | 'imap' | 'env' | 'none';
+  useImapCredentials: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  senderName: string;
+  smtpEmail: string;
+  effectiveEmail: string;
+  passConfigured: boolean;
+  dedicatedPassConfigured: boolean;
+  passMask: string;
+  requireOnRegister: boolean;
+  allowForgotPassword: boolean;
+}
+
 export interface TicketMessage {
   id: string;
   sender: 'user' | 'admin';
@@ -528,6 +554,7 @@ export interface AdminStoreData {
   payments: PaymentSettings;
   imap: ImapSettingsView;
   googleAuth: AdminGoogleAuthConfig;
+  emailOtp?: AdminEmailOtpConfig;
   githubBackup: GithubBackupSettingsView;
   settings: StoreSettings;
   tickets: SupportTicket[];

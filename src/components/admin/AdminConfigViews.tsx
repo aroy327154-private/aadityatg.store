@@ -2773,6 +2773,8 @@ export const AdminSettingsView: React.FC = () => {
     adminData,
     saveStoreSettings,
     saveGoogleAuthSettings,
+    saveEmailOtpSettings,
+    testEmailOtpSettings,
     saveGithubBackupSettings,
     runGithubBackupNow,
     downloadFullBackup,
@@ -2804,6 +2806,24 @@ export const AdminSettingsView: React.FC = () => {
   const [googleProjectId, setGoogleProjectId] = useState(adminData?.googleAuth?.projectId || '');
   const [googleAppId, setGoogleAppId] = useState(adminData?.googleAuth?.appId || '');
   const [savingGoogle, setSavingGoogle] = useState(false);
+
+  // Gmail OTP Verification (SMTP) state
+  const [otpEnabled, setOtpEnabled] = useState(Boolean(adminData?.emailOtp?.enabled));
+  const [otpUseImap, setOtpUseImap] = useState(Boolean(adminData?.emailOtp?.useImapCredentials));
+  const [otpHost, setOtpHost] = useState(adminData?.emailOtp?.smtpHost || 'smtp.gmail.com');
+  const [otpPort, setOtpPort] = useState(String(adminData?.emailOtp?.smtpPort || 465));
+  const [otpSenderName, setOtpSenderName] = useState(adminData?.emailOtp?.senderName || 'AadityaTg.Store');
+  const [otpEmail, setOtpEmail] = useState(adminData?.emailOtp?.smtpEmail || '');
+  const [otpAppPassword, setOtpAppPassword] = useState('');
+  const [otpRequireRegister, setOtpRequireRegister] = useState(
+    adminData?.emailOtp ? adminData.emailOtp.requireOnRegister !== false : true,
+  );
+  const [otpAllowReset, setOtpAllowReset] = useState(
+    adminData?.emailOtp ? adminData.emailOtp.allowForgotPassword !== false : true,
+  );
+  const [otpTestTo, setOtpTestTo] = useState('');
+  const [savingOtp, setSavingOtp] = useState(false);
+  const [testingOtp, setTestingOtp] = useState(false);
 
   // Automatic GitHub Backup state
   const [ghEnabled, setGhEnabled] = useState(Boolean(adminData?.githubBackup?.enabled));
@@ -2845,6 +2865,18 @@ export const AdminSettingsView: React.FC = () => {
   }, [adminData?.googleAuth]);
 
   useEffect(() => {
+    if (!adminData?.emailOtp) return;
+    setOtpEnabled(Boolean(adminData.emailOtp.enabled));
+    setOtpUseImap(Boolean(adminData.emailOtp.useImapCredentials));
+    setOtpHost(adminData.emailOtp.smtpHost || 'smtp.gmail.com');
+    setOtpPort(String(adminData.emailOtp.smtpPort || 465));
+    setOtpSenderName(adminData.emailOtp.senderName || 'AadityaTg.Store');
+    setOtpEmail(adminData.emailOtp.smtpEmail || '');
+    setOtpRequireRegister(adminData.emailOtp.requireOnRegister !== false);
+    setOtpAllowReset(adminData.emailOtp.allowForgotPassword !== false);
+  }, [adminData?.emailOtp]);
+
+  useEffect(() => {
     if (!adminData?.githubBackup) return;
     setGhEnabled(Boolean(adminData.githubBackup.enabled));
     setGhRepo(adminData.githubBackup.repo || '');
@@ -2882,6 +2914,58 @@ export const AdminSettingsView: React.FC = () => {
       });
     } finally {
       setSavingGoogle(false);
+    }
+  };
+
+  const handleSaveEmailOtp = async (overrideEnabled?: boolean) => {
+    const hasNewCreds =
+      Boolean(otpEmail.trim() && otpAppPassword.trim()) ||
+      Boolean(otpUseImap && adminData?.imap?.email && adminData?.imap?.passConfigured);
+    const shouldAutoEnable =
+      typeof overrideEnabled !== 'boolean' &&
+      !otpEnabled &&
+      !adminData?.emailOtp?.configured &&
+      hasNewCreds;
+    const nextEnabled =
+      typeof overrideEnabled === 'boolean'
+        ? overrideEnabled
+        : shouldAutoEnable
+          ? true
+          : otpEnabled;
+    if (shouldAutoEnable) setOtpEnabled(true);
+    setSavingOtp(true);
+    try {
+      const ok = await saveEmailOtpSettings({
+        enabled: nextEnabled,
+        useImapCredentials: otpUseImap,
+        smtpHost: otpHost.trim() || 'smtp.gmail.com',
+        smtpPort: Number(otpPort) === 587 ? 587 : 465,
+        senderName: otpSenderName.trim() || 'AadityaTg.Store',
+        smtpEmail: otpEmail.trim(),
+        ...(otpAppPassword.trim() ? { smtpAppPassword: otpAppPassword.trim() } : {}),
+        requireOnRegister: otpRequireRegister,
+        allowForgotPassword: otpAllowReset,
+      });
+      if (ok) setOtpAppPassword('');
+    } finally {
+      setSavingOtp(false);
+    }
+  };
+
+  const handleTestEmailOtp = async () => {
+    setTestingOtp(true);
+    try {
+      await testEmailOtpSettings({
+        useImapCredentials: otpUseImap,
+        smtpHost: otpHost.trim() || 'smtp.gmail.com',
+        smtpPort: Number(otpPort) === 587 ? 587 : 465,
+        senderName: otpSenderName.trim() || 'AadityaTg.Store',
+        smtpEmail: otpEmail.trim() || undefined,
+        smtpAppPassword: otpAppPassword.trim() || undefined,
+        testToEmail: otpTestTo.trim() || undefined,
+      });
+    } finally {
+      setTestingOtp(false);
     }
   };
 
@@ -3206,6 +3290,218 @@ export const AdminSettingsView: React.FC = () => {
               className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
             >
               {savingGoogle ? 'Saving…' : 'Save Google Login Settings'}
+            </button>
+          </div>
+        </div>
+
+        {/* Gmail OTP Verification (SMTP) Card */}
+        <div className="admin-card rounded-2xl p-5 sm:p-6 space-y-4 md:col-span-2">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                  adminData.emailOtp?.effectiveActive
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : otpEnabled
+                      ? 'bg-amber-50 text-amber-700'
+                      : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <Mail className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display font-bold text-base text-slate-900">
+                  Gmail OTP Verification (Signup &amp; Password Reset)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Send real 6-digit OTP verification codes to users&apos; Gmail during account creation, profile verification, and password reset.
+                </p>
+              </div>
+            </div>
+            <PaymentToggle
+              label="Gmail OTP"
+              checked={otpEnabled}
+              onChange={(next) => {
+                setOtpEnabled(next);
+                void handleSaveEmailOtp(next);
+              }}
+            />
+          </div>
+
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
+              adminData.emailOtp?.effectiveActive
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                : otpEnabled
+                  ? 'bg-amber-50 border border-amber-200 text-amber-900'
+                  : 'bg-slate-50 border border-slate-200 text-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {adminData.emailOtp?.effectiveActive ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Gmail OTP is ACTIVE using{' '}
+                    <span className="font-mono font-semibold">{adminData.emailOtp.effectiveEmail}</span>
+                    {' '}({adminData.emailOtp.credentialSource === 'imap'
+                      ? 'Reusing FamPay IMAP Gmail'
+                      : adminData.emailOtp.credentialSource === 'env'
+                        ? 'Environment Config'
+                        : 'Dedicated Gmail SMTP'}).
+                  </span>
+                </>
+              ) : otpEnabled ? (
+                <>
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Gmail OTP is ON, but Gmail address / 16-char Google App Password is not configured yet.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <ShieldAlert className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>Gmail OTP verification is OFF — users can sign up without email OTP.</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 cursor-pointer">
+            <div>
+              <div className="text-xs font-semibold text-slate-800">
+                Reuse FamPay IMAP Gmail &amp; App Password
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {adminData.imap?.email && adminData.imap?.passConfigured
+                  ? `Already configured in Payments: ${adminData.imap.email}`
+                  : 'Configure Gmail + App Password under Payments → FamPay IMAP or enter dedicated SMTP below.'}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={otpUseImap}
+              onChange={(e) => setOtpUseImap(e.target.checked)}
+              className="w-4 h-4 accent-emerald-600 rounded"
+            />
+          </label>
+
+          {!otpUseImap && (
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-500">Sender Gmail Address</label>
+                <input
+                  type="email"
+                  value={otpEmail}
+                  onChange={(e) => setOtpEmail(e.target.value)}
+                  placeholder="yourstore@gmail.com"
+                  className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-500">
+                  Google 16-Char App Password{' '}
+                  {adminData.emailOtp?.dedicatedPassConfigured && (
+                    <span className="text-emerald-700 font-semibold">
+                      (Saved: {adminData.emailOtp.passMask})
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={otpAppPassword}
+                  onChange={(e) => setOtpAppPassword(e.target.value)}
+                  placeholder={
+                    adminData.emailOtp?.dedicatedPassConfigured
+                      ? 'Leave blank to keep saved password'
+                      : 'xxxx xxxx xxxx xxxx'
+                  }
+                  className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs text-slate-500">Email Sender Name</label>
+              <input
+                value={otpSenderName}
+                onChange={(e) => setOtpSenderName(e.target.value)}
+                placeholder="AadityaTg.Store"
+                className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-500">SMTP Host</label>
+              <input
+                value={otpHost}
+                onChange={(e) => setOtpHost(e.target.value)}
+                placeholder="smtp.gmail.com"
+                className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-mono focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-500">SMTP Port</label>
+              <select
+                value={otpPort}
+                onChange={(e) => setOtpPort(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="465">465 (SSL · Recommended)</option>
+                <option value="587">587 (STARTTLS)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 cursor-pointer">
+              <span className="text-xs font-medium text-slate-800">Require OTP on New Account Signup</span>
+              <input
+                type="checkbox"
+                checked={otpRequireRegister}
+                onChange={(e) => setOtpRequireRegister(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 rounded"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 cursor-pointer">
+              <span className="text-xs font-medium text-slate-800">Allow Forgot Password via Gmail OTP</span>
+              <input
+                type="checkbox"
+                checked={otpAllowReset}
+                onChange={(e) => setOtpAllowReset(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 rounded"
+              />
+            </label>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <input
+              type="email"
+              value={otpTestTo}
+              onChange={(e) => setOtpTestTo(e.target.value)}
+              placeholder="Test recipient Gmail (optional, defaults to sender Gmail)"
+              className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:border-emerald-600 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={testingOtp}
+              onClick={() => void handleTestEmailOtp()}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {testingOtp ? 'Sending Test…' : 'Send Test OTP Email'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={savingOtp}
+              onClick={() => void handleSaveEmailOtp()}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {savingOtp ? 'Saving…' : 'Save Gmail OTP Settings'}
             </button>
           </div>
         </div>
