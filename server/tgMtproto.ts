@@ -261,7 +261,7 @@ class SocketReader {
   private ended = false;
   private err: Error | null = null;
 
-  constructor(private socket: net.Socket) {
+  constructor(socket: net.Socket) {
     socket.on('data', (chunk: Buffer) => {
       this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
       this.flush();
